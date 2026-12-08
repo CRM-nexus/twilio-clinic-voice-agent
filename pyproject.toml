@@ -1,0 +1,11 @@
+[project]
+name = "twilio-clinic-voice-agent"
+version = "0.1.0"
+description = "Real-time Twilio ConversationRelay Voice AI Clinic Receptionist with live tool calling, barge-in handling, SQLite booking, and SMS/WhatsApp confirmations"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
