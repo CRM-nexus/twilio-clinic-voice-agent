@@ -207,46 +207,52 @@ async def generate_voice_reply(
         return reply
 
     base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
-    model = os.getenv("LLM_MODEL", "llama-3.3-70b-versatile")
+    model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
     messages = [{"role": "system", "content": build_system_prompt(caller_phone)}] + history[-16:]
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        for _ in range(3):
-            resp = await client.post(
-                f"{base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": model,
-                    "messages": messages,
-                    "tools": TOOLS_SCHEMA,
-                    "tool_choice": "auto",
-                    "temperature": 0.3,
-                    "max_tokens": 180,
-                },
-            )
-            resp.raise_for_status()
-            msg = resp.json()["choices"][0]["message"]
-            tool_calls = msg.get("tool_calls") or []
-            if not tool_calls:
-                reply = (msg.get("content") or "Could you repeat that please?").strip()
-                history.append({"role": "assistant", "content": reply})
-                return reply
-
-            messages.append(msg)
-            for tc in tool_calls:
-                fn_name = tc["function"]["name"]
-                try:
-                    fn_args = json.loads(tc["function"].get("arguments") or "{}")
-                except json.JSONDecodeError:
-                    fn_args = {}
-                result = await execute_tool(db, call_sid, caller_phone, fn_name, fn_args)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": json.dumps(result),
-                    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for _ in range(3):
+                resp = await client.post(
+                    f"{base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": model,
+                        "messages": messages,
+                        "tools": TOOLS_SCHEMA,
+                        "tool_choice": "auto",
+                        "temperature": 0.3,
+                        "max_tokens": 180,
+                    },
                 )
+                resp.raise_for_status()
+                msg = resp.json()["choices"][0]["message"]
+                tool_calls = msg.get("tool_calls") or []
+                if not tool_calls:
+                    reply = (msg.get("content") or "Could you repeat that please?").strip()
+                    history.append({"role": "assistant", "content": reply})
+                    return reply
+
+                messages.append(msg)
+                for tc in tool_calls:
+                    fn_name = tc["function"]["name"]
+                    try:
+                        fn_args = json.loads(tc["function"].get("arguments") or "{}")
+                    except json.JSONDecodeError:
+                        fn_args = {}
+                    result = await execute_tool(db, call_sid, caller_phone, fn_name, fn_args)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": json.dumps(result),
+                        }
+                    )
+    except Exception as exc:
+        db.log_event(call_sid, caller_phone, "llm_fallback", {"error": f"{type(exc).__name__}: {exc}"})
+        reply = await _fallback_reply(db, call_sid, caller_phone, user_text)
+        history.append({"role": "assistant", "content": reply})
+        return reply
 
     fallback = "Done — is there anything else I can help you with today?"
     history.append({"role": "assistant", "content": fallback})
