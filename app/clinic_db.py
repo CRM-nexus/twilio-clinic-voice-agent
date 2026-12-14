@@ -79,6 +79,8 @@ class ClinicDB:
                     phone TEXT NOT NULL,
                     symptoms TEXT NOT NULL,
                     severity TEXT NOT NULL DEFAULT 'high',
+                    language TEXT NOT NULL DEFAULT 'en',
+                    dentist_notified TEXT NOT NULL DEFAULT 'pending',
                     created_at TEXT NOT NULL
                 );
 
@@ -93,6 +95,13 @@ class ClinicDB:
                 CREATE INDEX IF NOT EXISTS ix_call_events_sid ON call_events(call_sid);
                 """
             )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(urgent_alerts)").fetchall()}
+            if "language" not in cols:
+                conn.execute("ALTER TABLE urgent_alerts ADD COLUMN language TEXT NOT NULL DEFAULT 'en'")
+            if "dentist_notified" not in cols:
+                conn.execute(
+                    "ALTER TABLE urgent_alerts ADD COLUMN dentist_notified TEXT NOT NULL DEFAULT 'pending'"
+                )
 
     def log_event(self, call_sid: str, caller_phone: str, event_type: str, payload: dict) -> None:
         with self._connect() as conn:
@@ -176,20 +185,45 @@ class ClinicDB:
                 return {"ok": False, "error": f"No active appointment found with id {appointment_id}."}
         return {"ok": True, "cancelled_appointment_id": appointment_id}
 
-    def escalate_urgent_case(self, patient_name: str, phone: str, symptoms: str, severity: str = "high") -> dict:
+    def escalate_urgent_case(
+        self,
+        patient_name: str,
+        phone: str,
+        symptoms: str,
+        severity: str = "high",
+        language: str = "en",
+        dentist_notified: str = "pending",
+    ) -> dict:
         norm_phone = normalize_phone(phone) or "unknown"
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO urgent_alerts(patient_name, phone, symptoms, severity, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (patient_name.strip() or "Caller", norm_phone, symptoms.strip(), severity, _utc_now()),
+                "INSERT INTO urgent_alerts(patient_name, phone, symptoms, severity, language, dentist_notified, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    patient_name.strip() or "Caller",
+                    norm_phone,
+                    symptoms.strip(),
+                    severity,
+                    (language or "en").strip().lower(),
+                    dentist_notified,
+                    _utc_now(),
+                ),
             )
             alert_id = cur.lastrowid
         return {
             "ok": True,
             "alert_id": alert_id,
+            "language": (language or "en").strip().lower(),
+            "dentist_notified": dentist_notified,
             "message": "On-call dentist alerted immediately for priority callback.",
         }
+
+    def update_urgent_alert_status(self, alert_id: int, dentist_notified: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE urgent_alerts SET dentist_notified = ? WHERE id = ?",
+                (dentist_notified, alert_id),
+            )
 
     def dashboard_snapshot(self) -> dict:
         with self._connect() as conn:
@@ -213,10 +247,16 @@ class ClinicDB:
                 except Exception:
                     pass
                 events.append(item)
+        active_lang = "en"
+        for ev in events:
+            if ev.get("event_type") == "language_switched" and isinstance(ev.get("payload"), dict):
+                active_lang = str(ev["payload"].get("to") or "en")
+                break
         return {
             "appointments": appts,
             "urgent_alerts": alerts,
             "call_events": events,
+            "active_language": active_lang,
             "today_slots": self.list_available_slots("today"),
             "tomorrow_slots": self.list_available_slots("tomorrow"),
         }

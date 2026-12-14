@@ -13,11 +13,13 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app.clinic_db import ClinicDB
+from app.languages import normalize_language, render_twiml_language_tags
+from app.notifier import notify_on_call_dentist
 from app.voice_agent import generate_voice_reply
 
 load_dotenv()
 
-app = FastAPI(title="Twilio Voice AI Clinic Hotline", version="0.1.0")
+app = FastAPI(title="Twilio Voice AI Clinic Hotline", version="0.2.0")
 
 
 def get_db() -> ClinicDB:
@@ -26,12 +28,16 @@ def get_db() -> ClinicDB:
 
 @app.get("/health")
 async def health() -> dict:
-    return {"status": "ok", "clinic": os.getenv("CLINIC_NAME", "Smile Dental Clinic")}
+    return {
+        "status": "ok",
+        "clinic": os.getenv("CLINIC_NAME", "Smile Dental Clinic"),
+        "languages": ["en-US", "fr-FR", "ru-RU", "ar-XA"],
+    }
 
 
 @app.api_route("/twiml", methods=["GET", "POST"])
 async def twiml_webhook(request: Request) -> Response:
-    """Twilio Voice webhook returning <Connect><ConversationRelay> TwiML."""
+    """Twilio Voice webhook returning multilingual <Connect><ConversationRelay> TwiML."""
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme
     ws_scheme = "wss" if proto == "https" or "modal.run" in host else "ws"
@@ -39,10 +45,11 @@ async def twiml_webhook(request: Request) -> Response:
 
     clinic = html.escape(os.getenv("CLINIC_NAME", "Smile Dental Clinic"))
     greeting = html.escape(
-        f"Hello! Thanks for calling {clinic}. I'm your AI receptionist. "
-        "I can check open times, book or cancel an appointment, or alert our on-call dentist for emergencies. "
+        f"Hello! Thanks for calling {clinic}. I'm your multilingual AI receptionist, "
+        "and you can speak English, Arabic, French, or Russian at any time. "
         "How can I help you today?"
     )
+    lang_tags = render_twiml_language_tags()
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Connect>
@@ -50,11 +57,14 @@ async def twiml_webhook(request: Request) -> Response:
       url="{ws_url}"
       welcomeGreeting="{greeting}"
       interruptible="true"
+      language="en-US"
       ttsProvider="Google"
       voice="en-US-Journey-F"
       transcriptionProvider="Deepgram"
       speechModel="nova-2-general"
-    />
+    >
+{lang_tags}
+    </ConversationRelay>
   </Connect>
 </Response>"""
     return Response(content=xml, media_type="application/xml")
@@ -62,18 +72,35 @@ async def twiml_webhook(request: Request) -> Response:
 
 @app.websocket("/ws/conversation")
 async def conversation_ws(ws: WebSocket) -> None:
-    """Twilio ConversationRelay full-duplex WebSocket endpoint."""
+    """Twilio ConversationRelay full-duplex WebSocket with live barge-in & mid-call language switching."""
     await ws.accept()
     db = get_db()
     call_sid = "unknown"
     caller_phone = ""
     history: list[dict] = []
+    session_state: dict = {"language": "en"}
     inflight_task: asyncio.Task | None = None
 
     async def _handle_prompt(voice_prompt: str) -> None:
         db.log_event(call_sid, caller_phone, "caller_speech", {"text": voice_prompt})
-        reply = await generate_voice_reply(db, call_sid, caller_phone, history, voice_prompt)
-        db.log_event(call_sid, caller_phone, "agent_speech", {"text": reply})
+        reply = await generate_voice_reply(
+            db, call_sid, caller_phone, history, voice_prompt, session_state=session_state
+        )
+        if session_state.get("language_changed"):
+            target = normalize_language(session_state.get("language", "en"))
+            await ws.send_json(
+                {
+                    "type": "language",
+                    "ttsLanguage": target.bcp47,
+                    "transcriptionLanguage": target.bcp47,
+                }
+            )
+        db.log_event(
+            call_sid,
+            caller_phone,
+            "agent_speech",
+            {"text": reply, "language": session_state.get("language", "en")},
+        )
         await ws.send_json({"type": "text", "token": reply, "last": True})
 
     try:
@@ -88,7 +115,11 @@ async def conversation_ws(ws: WebSocket) -> None:
                     call_sid,
                     caller_phone,
                     "call_started",
-                    {"to": data.get("to", ""), "direction": data.get("direction", "inbound")},
+                    {
+                        "to": data.get("to", ""),
+                        "direction": data.get("direction", "inbound"),
+                        "language": session_state["language"],
+                    },
                 )
 
             elif msg_type == "prompt":
@@ -121,11 +152,32 @@ async def conversation_ws(ws: WebSocket) -> None:
                 digit = str(data.get("digit") or "")
                 db.log_event(call_sid, caller_phone, "dtmf", {"digit": digit})
                 if digit == "0":
-                    db.escalate_urgent_case("Keypad Caller", caller_phone, "Pressed 0 for urgent callback")
+                    alert = db.escalate_urgent_case(
+                        "Keypad Caller",
+                        caller_phone,
+                        "Pressed 0 for urgent callback",
+                        severity="high",
+                        language=session_state.get("language", "en"),
+                    )
+                    dispatch = await notify_on_call_dentist(
+                        "Keypad Caller",
+                        caller_phone,
+                        "Pressed 0 for urgent callback",
+                        severity="high",
+                        language=session_state.get("language", "en"),
+                    )
+                    status_label = (
+                        "sent_whatsapp"
+                        if dispatch.get("whatsapp") == "sent"
+                        else "sent_sms"
+                        if dispatch.get("sms") == "sent"
+                        else "logged_only"
+                    )
+                    db.update_urgent_alert_status(int(alert["alert_id"]), status_label)
                     await ws.send_json(
                         {
                             "type": "text",
-                            "token": "I have flagged our front desk to call you right back.",
+                            "token": "I have alerted our on-call dentist right away to call you back.",
                             "last": True,
                         }
                     )
@@ -133,7 +185,12 @@ async def conversation_ws(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         if inflight_task and not inflight_task.done():
             inflight_task.cancel()
-        db.log_event(call_sid, caller_phone, "call_ended", {"turns": len(history)})
+        db.log_event(
+            call_sid,
+            caller_phone,
+            "call_ended",
+            {"turns": len(history), "final_language": session_state.get("language", "en")},
+        )
 
 
 @app.get("/api/state")
@@ -145,17 +202,33 @@ async def api_state() -> JSONResponse:
 class SimTurn(BaseModel):
     phone: str = "+15550109999"
     text: str
+    language: str = "en"
 
 
 @app.post("/api/simulate")
 async def simulate_turn(body: SimTurn) -> JSONResponse:
-    """Allow judges to test tool-calling directly from the dashboard."""
+    """Allow judges to test multilingual switching, booking, and urgent escalation from the dashboard."""
     db = get_db()
     call_sid = "sim_dashboard"
+    session_state: dict = {"language": normalize_language(body.language).key}
     db.log_event(call_sid, body.phone, "caller_speech", {"text": body.text})
-    reply = await generate_voice_reply(db, call_sid, body.phone, [], body.text)
-    db.log_event(call_sid, body.phone, "agent_speech", {"text": reply})
-    return JSONResponse({"reply": reply, "state": db.dashboard_snapshot()})
+    reply = await generate_voice_reply(
+        db, call_sid, body.phone, [], body.text, session_state=session_state
+    )
+    db.log_event(
+        call_sid,
+        body.phone,
+        "agent_speech",
+        {"text": reply, "language": session_state["language"]},
+    )
+    return JSONResponse(
+        {
+            "reply": reply,
+            "language": session_state["language"],
+            "language_changed": bool(session_state.get("language_changed")),
+            "state": db.dashboard_snapshot(),
+        }
+    )
 
 
 DASHBOARD_HTML = """<!doctype html>
@@ -163,42 +236,75 @@ DASHBOARD_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Twilio Voice AI Clinic Hotline — Live Dashboard</title>
+  <title>Twilio Voice AI Clinic Hotline — Live Multilingual Dashboard</title>
   <style>
-    :root { --bg:#0b1020; --card:#131b31; --border:#243054; --text:#e8eefc; --muted:#8fa2cb; --ok:#22c55e; --warn:#f59e0b; --danger:#ef4444; --accent:#38bdf8; }
+    :root {
+      --bg:#0b1020; --card:#131b31; --border:#243054; --text:#f1f5f9;
+      --muted:#94a3b8; --ok:#22c55e; --warn:#f59e0b; --danger:#ef4444;
+      --accent:#38bdf8; --lang:#a78bfa;
+    }
     * { box-sizing:border-box; }
     body { margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); padding:24px; }
-    header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px; border-bottom:1px solid var(--border); padding-bottom:16px; }
-    h1 { margin:0; font-size:22px; }
+    header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px; border-bottom:1px solid var(--border); padding-bottom:16px; }
+    h1 { margin:0; font-size:22px; color:var(--text); }
+    .header-right { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
     .badge { background:#102a1d; color:var(--ok); border:1px solid #1e5638; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:600; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }
+    .lang-bar { display:flex; gap:6px; align-items:center; }
+    .lang-chip { padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; border:1px solid var(--border); color:var(--muted); background:#0e1528; }
+    .lang-chip.active { background:#2e1065; color:#e9d5ff; border-color:var(--lang); }
+    .emergency-banner { display:none; margin-bottom:18px; padding:14px 18px; border-radius:12px; background:#3b0d14; border:1px solid var(--danger); color:#fee2e2; }
+    .emergency-banner.show { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:16px; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; }
-    h2 { margin:0 0 12px; font-size:15px; color:var(--accent); text-transform:uppercase; letter-spacing:.05em; }
+    h2 { margin:0 0 12px; font-size:14px; color:var(--accent); text-transform:uppercase; letter-spacing:.05em; }
     table { width:100%; border-collapse:collapse; font-size:13px; }
     th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--border); }
     th { color:var(--muted); font-weight:600; }
-    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }
     .pill-ok { background:#102a1d; color:var(--ok); }
     .pill-warn { background:#2f2209; color:var(--warn); }
-    .pill-danger { background:#351115; color:var(--danger); }
+    .pill-danger { background:#351115; color:#fca5a5; }
+    .pill-lang { background:#2e1065; color:#e9d5ff; }
     .feed { max-height:380px; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
     .ev { padding:8px 10px; border-radius:8px; background:#0e1528; border-left:3px solid var(--accent); font-size:13px; }
     .ev.barge_in_interrupt { border-left-color:var(--warn); }
     .ev.tool_call { border-left-color:var(--ok); }
+    .ev.language_switched { border-left-color:var(--lang); }
     .ev small { color:var(--muted); display:block; margin-bottom:2px; font-size:11px; }
     .sim { display:flex; gap:8px; margin-top:10px; }
     input { flex:1; background:#0b1020; border:1px solid var(--border); color:var(--text); padding:9px 12px; border-radius:8px; }
     button { background:var(--accent); color:#04111d; border:none; padding:9px 14px; border-radius:8px; font-weight:700; cursor:pointer; }
+    .presets { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+    .preset-btn { background:#1e293b; color:var(--text); border:1px solid var(--border); padding:6px 10px; border-radius:8px; font-size:12px; font-weight:600; cursor:pointer; }
+    .preset-btn:hover { border-color:var(--accent); }
+    .preset-btn.danger { background:#3b0d14; border-color:var(--danger); color:#fecaca; }
+    footer { margin-top:20px; text-align:center; font-size:12px; color:var(--muted); }
   </style>
 </head>
 <body>
   <header>
     <div>
-      <h1>Twilio ConversationRelay — Live Clinic Voice AI Hotline</h1>
-      <div style="color:var(--muted);font-size:13px;margin-top:4px;">Real-time phone booking, interruption handling, SQLite calendar &amp; urgent triage</div>
+      <h1>Twilio ConversationRelay — Multilingual Voice AI Clinic Hotline</h1>
+      <div style="color:var(--muted);font-size:13px;margin-top:4px;">Live mid-call EN / AR / FR / RU switching · Barge-in handling · SQLite booking · On-call dentist WhatsApp/SMS triage</div>
     </div>
-    <span class="badge">LIVE · AUTO-REFRESH 2s</span>
+    <div class="header-right">
+      <div class="lang-bar" id="langBar">
+        <span class="lang-chip active" data-lang="en">EN</span>
+        <span class="lang-chip" data-lang="fr">FR</span>
+        <span class="lang-chip" data-lang="ar">AR</span>
+        <span class="lang-chip" data-lang="ru">RU</span>
+      </div>
+      <span class="badge">LIVE · AUTO-REFRESH 2s</span>
+    </div>
   </header>
+
+  <div id="emergencyBanner" class="emergency-banner">
+    <div>
+      <strong style="color:#fca5a5;letter-spacing:.04em;">URGENT DENTAL TRIAGE ACTIVE</strong>
+      <div id="emergencyDetail" style="margin-top:4px;font-size:13px;"></div>
+    </div>
+    <span id="emergencyDispatch" class="pill pill-danger">ON-CALL DENTIST ALERTED</span>
+  </div>
 
   <div class="grid">
     <div class="card">
@@ -213,24 +319,54 @@ DASHBOARD_HTML = """<!doctype html>
     <div class="card">
       <h2>Urgent Dentist Alerts</h2>
       <div id="alerts" class="feed"><div style="color:var(--muted);font-size:13px;">No active emergencies</div></div>
-      <h2 style="margin-top:18px;">Quick Test Simulator</h2>
+      <h2 style="margin-top:18px;">Judge Test Simulator (EN / FR / AR / RU)</h2>
       <div class="sim">
-        <input id="simInput" placeholder="e.g. Book a cleaning tomorrow at 14:00" />
+        <input id="simInput" placeholder="Type in English, French, Arabic, or Russian..." />
         <button onclick="runSim()">Send</button>
       </div>
-      <div id="simReply" style="margin-top:8px;font-size:13px;color:var(--ok);"></div>
+      <div class="presets">
+        <button class="preset-btn" onclick="runPreset('What slots are open tomorrow?')">EN: Open Slots</button>
+        <button class="preset-btn" onclick="runPreset('Bonjour, pouvons-nous parler français et réserver un nettoyage demain à 14:00 ?')">FR: Switch &amp; Book</button>
+        <button class="preset-btn" onclick="runPreset('مرحبا، هل يمكننا التحدث بالعربية ومعرفة المواعيد المتاحة غدا؟')">AR: Switch to Arabic</button>
+        <button class="preset-btn" onclick="runPreset('Здравствуйте, давайте на русском, какие слоты свободны завтра?')">RU: Switch to Russian</button>
+        <button class="preset-btn danger" onclick="runPreset('Emergency! My tooth broke and it is bleeding badly')">URGENT: Dentist Alert</button>
+      </div>
+      <div id="simReply" style="margin-top:10px;font-size:13px;color:var(--ok);"></div>
     </div>
 
     <div class="card" style="grid-column:1/-1;">
-      <h2>Live Call Transcript, Barge-In &amp; Tool Calls</h2>
+      <h2>Live Call Transcript, Language Switches, Barge-In &amp; Tool Calls</h2>
       <div id="events" class="feed"><div style="color:var(--muted);font-size:13px;">Waiting for calls on /twiml ...</div></div>
     </div>
   </div>
 
+  <footer>Built by Nexora AI, Inc. (NVIDIA Inception Program Member) · Twilio ConversationRelay Voice AI Hackathon</footer>
+
   <script>
+    let currentLang = 'en';
+    function updateLangBar(lang) {
+      currentLang = lang || 'en';
+      document.querySelectorAll('.lang-chip').forEach(el => {
+        el.classList.toggle('active', el.dataset.lang === currentLang);
+      });
+    }
     async function refresh() {
       const r = await fetch('/api/state');
       const d = await r.json();
+      updateLangBar(d.active_language || 'en');
+
+      const banner = document.getElementById('emergencyBanner');
+      if (d.urgent_alerts && d.urgent_alerts.length) {
+        const latest = d.urgent_alerts[0];
+        banner.classList.add('show');
+        document.getElementById('emergencyDetail').innerText =
+          `${latest.patient_name} (${latest.phone}) [${(latest.language||'en').toUpperCase()}]: ${latest.symptoms}`;
+        document.getElementById('emergencyDispatch').innerText =
+          `SEVERITY: ${(latest.severity||'high').toUpperCase()} · ALERT: ${(latest.dentist_notified||'logged').toUpperCase()}`;
+      } else {
+        banner.classList.remove('show');
+      }
+
       const appts = document.getElementById('appts');
       appts.innerHTML = d.appointments.length
         ? d.appointments.map(a => `<tr><td>${a.patient_name}<br><small style="color:var(--muted)">${a.phone}</small></td><td>${a.service}</td><td>${a.appt_date}</td><td>${a.time_slot}</td><td><span class="pill ${a.status==='confirmed'?'pill-ok':'pill-warn'}">${a.status}</span></td></tr>`).join('')
@@ -240,7 +376,7 @@ DASHBOARD_HTML = """<!doctype html>
 
       const alerts = document.getElementById('alerts');
       alerts.innerHTML = d.urgent_alerts.length
-        ? d.urgent_alerts.map(u => `<div class="ev" style="border-left-color:var(--danger)"><small>${u.created_at} · ${u.phone} · <span class="pill pill-danger">${u.severity}</span></small><b>${u.patient_name}:</b> ${u.symptoms}</div>`).join('')
+        ? d.urgent_alerts.map(u => `<div class="ev" style="border-left-color:var(--danger)"><small>${u.created_at} · ${u.phone} · <span class="pill pill-danger">${u.severity}</span> <span class="pill pill-lang">${(u.language||'en').toUpperCase()}</span> <span class="pill pill-warn">${u.dentist_notified||'logged'}</span></small><b>${u.patient_name}:</b> ${u.symptoms}</div>`).join('')
         : '<div style="color:var(--muted);font-size:13px;">No active emergencies</div>';
 
       const evs = document.getElementById('events');
@@ -248,12 +384,21 @@ DASHBOARD_HTML = """<!doctype html>
         ? d.call_events.map(e => `<div class="ev ${e.event_type}"><small>${e.created_at} · ${e.event_type} · ${e.caller_phone || e.call_sid}</small>${typeof e.payload === 'string' ? e.payload : JSON.stringify(e.payload)}</div>`).join('')
         : '<div style="color:var(--muted);font-size:13px;">Waiting for calls on /twiml ...</div>';
     }
+    async function runPreset(text) {
+      document.getElementById('simInput').value = text;
+      await runSim();
+    }
     async function runSim() {
       const inp = document.getElementById('simInput');
       if (!inp.value.trim()) return;
-      const r = await fetch('/api/simulate', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:inp.value})});
+      const r = await fetch('/api/simulate', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:inp.value, language:currentLang})
+      });
       const d = await r.json();
-      document.getElementById('simReply').innerText = 'AI: ' + d.reply;
+      updateLangBar(d.language);
+      document.getElementById('simReply').innerText = `[${(d.language||'en').toUpperCase()}] AI: ` + d.reply;
       inp.value = '';
       refresh();
     }

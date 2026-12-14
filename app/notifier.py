@@ -46,3 +46,38 @@ async def send_confirmation_message(phone: str, text: str) -> dict:
 
     results["ok"] = True
     return results
+
+
+async def notify_on_call_dentist(
+    patient_name: str,
+    caller_phone: str,
+    symptoms: str,
+    severity: str = "high",
+    language: str = "en",
+) -> dict:
+    """Dispatch an immediate priority WhatsApp/SMS alert to the on-call dentist."""
+    dentist_phone = (
+        os.getenv("ON_CALL_DENTIST_PHONE", "").strip()
+        or os.getenv("CLINIC_DOCTOR_PHONE", "").strip()
+    )
+    clinic = os.getenv("CLINIC_NAME", "Smile Dental Clinic")
+    if not dentist_phone:
+        return {"ok": True, "dentist_phone": "", "sms": "skipped", "whatsapp": "skipped", "dispatched": False}
+
+    alert_text = (
+        f"[URGENT {severity.upper()} — {clinic}]\n"
+        f"Patient: {patient_name or 'Caller'}\n"
+        f"Callback: {caller_phone or 'unknown'}\n"
+        f"Language: {language.upper()}\n"
+        f"Symptoms: {symptoms}\n"
+        "Please call patient back immediately."
+    )
+    res = await send_confirmation_message(dentist_phone, alert_text)
+    dispatched = res.get("whatsapp") == "sent" or res.get("sms") == "sent"
+    return {
+        "ok": True,
+        "dentist_phone": dentist_phone,
+        "sms": res.get("sms", "skipped"),
+        "whatsapp": res.get("whatsapp", "skipped"),
+        "dispatched": dispatched,
+    }

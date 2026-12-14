@@ -1,0 +1,159 @@
+"""Multilingual voice & transcription profiles for Twilio ConversationRelay (EN, AR, FR, RU)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class LanguageProfile:
+    key: str
+    bcp47: str
+    label: str
+    native_name: str
+    tts_provider: str
+    voice: str
+    transcription_provider: str
+    speech_model: str | None = None
+
+
+LANGUAGES: dict[str, LanguageProfile] = {
+    "en": LanguageProfile(
+        key="en",
+        bcp47="en-US",
+        label="English",
+        native_name="English",
+        tts_provider="Google",
+        voice="en-US-Journey-F",
+        transcription_provider="Deepgram",
+        speech_model="nova-2-general",
+    ),
+    "fr": LanguageProfile(
+        key="fr",
+        bcp47="fr-FR",
+        label="French",
+        native_name="Français",
+        tts_provider="Google",
+        voice="fr-FR-Neural2-A",
+        transcription_provider="Deepgram",
+        speech_model="nova-2-general",
+    ),
+    "ru": LanguageProfile(
+        key="ru",
+        bcp47="ru-RU",
+        label="Russian",
+        native_name="Русский",
+        tts_provider="Google",
+        voice="ru-RU-Wavenet-A",
+        transcription_provider="Deepgram",
+        speech_model="nova-2-general",
+    ),
+    "ar": LanguageProfile(
+        key="ar",
+        bcp47="ar-XA",
+        label="Arabic",
+        native_name="العربية",
+        tts_provider="Google",
+        voice="ar-XA-Wavenet-A",
+        transcription_provider="Google",
+        speech_model=None,
+    ),
+}
+
+_ALIASES: dict[str, str] = {
+    "en": "en",
+    "en-us": "en",
+    "english": "en",
+    "anglais": "en",
+    "английский": "en",
+    "fr": "fr",
+    "fr-fr": "fr",
+    "french": "fr",
+    "français": "fr",
+    "francais": "fr",
+    "французский": "fr",
+    "ru": "ru",
+    "ru-ru": "ru",
+    "russian": "ru",
+    "русский": "ru",
+    "russe": "ru",
+    "ar": "ar",
+    "ar-xa": "ar",
+    "arabic": "ar",
+    "arabe": "ar",
+    "арабский": "ar",
+    "العربية": "ar",
+    "عربي": "ar",
+}
+
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
+_FRENCH_HINTS = (
+    "bonjour",
+    "bonsoir",
+    "merci",
+    "rendez-vous",
+    "rendez vous",
+    "français",
+    "francais",
+    "parler français",
+    "parlez français",
+    "je voudrais",
+    "j'ai mal",
+    "dentiste",
+    "demain",
+    "nettoyage",
+    "urgence",
+    "douleur",
+    "saigne",
+)
+_EXPLICIT_SWITCH_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("ar", re.compile(r"\b(arabic|arabe|in arabic|speak arabic|بالعربية|عربي|عربية)\b", re.I)),
+    ("fr", re.compile(r"\b(french|français|francais|en français|speak french|parlons français)\b", re.I)),
+    ("ru", re.compile(r"\b(russian|russe|in russian|speak russian|по-русски|на русском|русский)\b", re.I)),
+    ("en", re.compile(r"\b(speak english|in english|switch to english|en anglais|по-английски)\b", re.I)),
+]
+
+
+def normalize_language(raw: str | None) -> LanguageProfile:
+    key = _ALIASES.get((raw or "").strip().lower(), "en")
+    return LANGUAGES[key]
+
+
+def detect_language(text: str, current: str = "en") -> LanguageProfile:
+    """Detect requested or spoken language from caller transcript."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return normalize_language(current)
+
+    for code, pat in _EXPLICIT_SWITCH_PATTERNS:
+        if pat.search(cleaned):
+            return LANGUAGES[code]
+
+    if _ARABIC_RE.search(cleaned):
+        return LANGUAGES["ar"]
+    if _CYRILLIC_RE.search(cleaned):
+        return LANGUAGES["ru"]
+
+    low = cleaned.lower()
+    if any(hint in low for hint in _FRENCH_HINTS):
+        return LANGUAGES["fr"]
+
+    return normalize_language(current)
+
+
+def render_twiml_language_tags() -> str:
+    """Render nested <Language ... /> elements for Twilio <ConversationRelay>."""
+    lines: list[str] = []
+    for profile in LANGUAGES.values():
+        attrs = [
+            f'code="{profile.bcp47}"',
+            f'ttsProvider="{profile.tts_provider}"',
+            f'voice="{profile.voice}"',
+            f'transcriptionProvider="{profile.transcription_provider}"',
+        ]
+        if profile.speech_model:
+            attrs.append(f'speechModel="{profile.speech_model}"')
+        lines.append(f"      <Language {' '.join(attrs)} />")
+    return "\n".join(lines)
