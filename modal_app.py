@@ -19,7 +19,10 @@ vol = modal.Volume.from_name("twilio-clinic-hotline-data", create_if_missing=Tru
 @app.function(
     image=image,
     volumes={"/data": vol},
-    secrets=[modal.Secret.from_name("twilio-hotline-secrets")],
+    secrets=[
+        modal.Secret.from_name("twilio-hotline-secrets"),
+        modal.Secret.from_name("twilio-creds"),
+    ],
     min_containers=0,
     scaledown_window=300,
 )
