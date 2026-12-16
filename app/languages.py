@@ -32,7 +32,7 @@ LANGUAGES: dict[str, LanguageProfile] = {
         tts_provider="ElevenLabs",
         voice=ELEVENLABS_VOICE_SPEC,
         transcription_provider="Deepgram",
-        speech_model="nova-2-general",
+        speech_model="nova-3-general",
     ),
     "fr": LanguageProfile(
         key="fr",
@@ -42,7 +42,7 @@ LANGUAGES: dict[str, LanguageProfile] = {
         tts_provider="ElevenLabs",
         voice=ELEVENLABS_VOICE_SPEC,
         transcription_provider="Deepgram",
-        speech_model="nova-2-general",
+        speech_model="nova-3-general",
     ),
     "ru": LanguageProfile(
         key="ru",
@@ -52,7 +52,7 @@ LANGUAGES: dict[str, LanguageProfile] = {
         tts_provider="ElevenLabs",
         voice=ELEVENLABS_VOICE_SPEC,
         transcription_provider="Deepgram",
-        speech_model="nova-2-general",
+        speech_model="nova-3-general",
     ),
     "ar": LanguageProfile(
         key="ar",
@@ -115,10 +115,10 @@ _FRENCH_HINTS = (
     "saigne",
 )
 _EXPLICIT_SWITCH_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("ar", re.compile(r"\b(arabic|arabe|in arabic|speak arabic|بالعربية|عربي|عربية)\b", re.I)),
-    ("fr", re.compile(r"\b(french|français|francais|en français|speak french|parlons français)\b", re.I)),
-    ("ru", re.compile(r"\b(russian|russe|in russian|speak russian|по-русски|на русском|русский)\b", re.I)),
-    ("en", re.compile(r"\b(speak english|in english|switch to english|en anglais|по-английски)\b", re.I)),
+    ("ar", re.compile(r"\b(arabic|arabe|in arabic|speak arabic|parlons arabe|арабск|بالعربية|عربي|عربية)\b", re.I)),
+    ("fr", re.compile(r"\b(french|français|francais|en français|speak french|parlons français|французск|فرنسي|الفرنسية)\b", re.I)),
+    ("ru", re.compile(r"\b(russian|russe|in russian|speak russian|по-русски|на русском|русский|روسي|الروسية)\b", re.I)),
+    ("en", re.compile(r"\b(speak english|in english|switch to english|en anglais|по-английски|إنجليزي|انجليزي|الإنجليزية)\b", re.I)),
 ]
 
 

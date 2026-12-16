@@ -65,7 +65,7 @@ def test_conversation_relay_websocket_multilingual_switching_barge_in_and_urgent
             {"type": "prompt", "voicePrompt": "Bonjour, pouvons-nous parler français et réserver demain à 14:00 ?"}
         )
         lang_fr = ws.receive_json()
-        assert lang_fr == {"type": "language", "ttsLanguage": "fr-FR", "transcriptionLanguage": "fr-FR"}
+        assert lang_fr == {"type": "language", "ttsLanguage": "fr-FR", "transcriptionLanguage": "multi"}
         msg_fr = ws.receive_json()
         assert msg_fr["type"] == "text"
         assert "14:00" in msg_fr["token"]
@@ -81,7 +81,7 @@ def test_conversation_relay_websocket_multilingual_switching_barge_in_and_urgent
         # 5. Mid-call switch to Russian + urgent dental emergency
         ws.send_json({"type": "prompt", "voicePrompt": "У меня сильная зубная боль и кровь!"})
         lang_ru = ws.receive_json()
-        assert lang_ru == {"type": "language", "ttsLanguage": "ru-RU", "transcriptionLanguage": "ru-RU"}
+        assert lang_ru == {"type": "language", "ttsLanguage": "ru-RU", "transcriptionLanguage": "multi"}
         msg_ru = ws.receive_json()
         assert msg_ru["type"] == "text"
         assert "стоматолог" in msg_ru["token"].lower()

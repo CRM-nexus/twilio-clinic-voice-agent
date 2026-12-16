@@ -67,11 +67,12 @@ async def twiml_webhook(request: Request) -> Response:
       url="{ws_url}"
       welcomeGreeting="{greeting}"
       interruptible="true"
-      language="en-US"
+      ttsLanguage="en-US"
       ttsProvider="ElevenLabs"
       voice="{ELEVENLABS_VOICE_SPEC}"
       transcriptionProvider="Deepgram"
-      speechModel="nova-2-general"
+      speechModel="nova-3-general"
+      transcriptionLanguage="multi"
     >
 {lang_tags}{caller_param}
     </ConversationRelay>
@@ -91,18 +92,38 @@ async def conversation_ws(ws: WebSocket) -> None:
     session_state: dict = {"language": "en"}
     inflight_task: asyncio.Task | None = None
 
-    async def _handle_prompt(voice_prompt: str) -> None:
-        db.log_event(call_sid, caller_phone, "caller_speech", {"text": voice_prompt})
+    async def _handle_prompt(voice_prompt: str, stt_lang: str = "") -> None:
+        db.log_event(call_sid, caller_phone, "caller_speech", {"text": voice_prompt, "stt_lang": stt_lang})
+        if stt_lang and stt_lang[:2].lower() in ("en", "fr", "ru", "ar"):
+            detected_stt = normalize_language(stt_lang[:2].lower())
+            prev_lang = session_state.get("language", "en")
+            if detected_stt.key != prev_lang:
+                session_state["language"] = detected_stt.key
+                session_state["stt_auto_switched"] = True
+                db.log_event(
+                    call_sid,
+                    caller_phone,
+                    "language_switched",
+                    {
+                        "from": prev_lang,
+                        "to": detected_stt.key,
+                        "ttsLanguage": detected_stt.bcp47,
+                        "transcriptionLanguage": "multi" if detected_stt.key != "ar" else "ar-SA",
+                        "voice": detected_stt.voice,
+                        "source": "deepgram_multi",
+                    },
+                )
         reply = await generate_voice_reply(
             db, call_sid, caller_phone, history, voice_prompt, session_state=session_state
         )
-        if session_state.get("language_changed"):
+        if session_state.get("language_changed") or session_state.pop("stt_auto_switched", False):
             target = normalize_language(session_state.get("language", "en"))
+            tx_lang = "ar-SA" if target.key == "ar" else "multi"
             await ws.send_json(
                 {
                     "type": "language",
                     "ttsLanguage": target.bcp47,
-                    "transcriptionLanguage": target.bcp47,
+                    "transcriptionLanguage": tx_lang,
                 }
             )
         db.log_event(
@@ -137,13 +158,14 @@ async def conversation_ws(ws: WebSocket) -> None:
 
             elif msg_type == "prompt":
                 voice_prompt = (data.get("voicePrompt") or "").strip()
+                stt_lang = (data.get("lang") or "").strip()
                 if not voice_prompt:
                     continue
                 if inflight_task and not inflight_task.done():
                     inflight_task.cancel()
                     with suppress(asyncio.CancelledError):
                         await inflight_task
-                inflight_task = asyncio.create_task(_handle_prompt(voice_prompt))
+                inflight_task = asyncio.create_task(_handle_prompt(voice_prompt, stt_lang))
 
             elif msg_type == "interrupt":
                 # True barge-in handling: cancel pending response and trim last assistant turn
