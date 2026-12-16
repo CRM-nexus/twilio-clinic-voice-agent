@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from app.clinic_db import ClinicDB
 from app.languages import ELEVENLABS_VOICE_SPEC, normalize_language, render_twiml_language_tags
+from app.media_stream import handle_media_stream_ws
 from app.notifier import notify_on_call_dentist
 from app.voice_agent import generate_voice_reply
 
@@ -32,8 +33,10 @@ def get_db() -> ClinicDB:
 
 @app.get("/health")
 async def health() -> dict:
+    mode = "media_streams" if os.getenv("ELEVENLABS_API_KEY", "").strip() and os.getenv("VOICE_MODE", "stream") != "relay" else "conversation_relay"
     return {
         "status": "ok",
+        "mode": mode,
         "clinic": os.getenv("CLINIC_NAME", "Smile Dental Clinic"),
         "languages": ["en-US", "fr-FR", "ru-RU", "ar-SA"],
     }
@@ -41,24 +44,37 @@ async def health() -> dict:
 
 @app.api_route("/twiml", methods=["GET", "POST"])
 async def twiml_webhook(request: Request) -> Response:
-    """Twilio Voice webhook returning multilingual <Connect><ConversationRelay> TwiML."""
+    """Twilio Voice webhook returning <Connect><Stream> (auto 4-lang Whisper + ElevenLabs) or <ConversationRelay>."""
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme
     ws_scheme = "wss" if proto == "https" or "modal.run" in host else "ws"
-    ws_url = f"{ws_scheme}://{host}/ws/conversation"
 
-    clinic = html.escape(os.getenv("CLINIC_NAME", "Smile Dental Clinic"))
-    greeting = html.escape(
-        f"Hello! Thanks for calling {clinic}. I'm your multilingual AI receptionist, "
-        "and you can speak English, Arabic, French, or Russian at any time. "
-        "How can I help you today?"
-    )
     caller_param = ""
     with suppress(Exception):
         form = await request.form()
         raw_phone = str(form.get("CallerPhone") or form.get("From") or "").strip()
         if raw_phone and not raw_phone.startswith("client:"):
             caller_param = f'\n      <Parameter name="callerPhone" value="{html.escape(raw_phone)}" />'
+
+    use_stream = bool(os.getenv("ELEVENLABS_API_KEY", "").strip()) and os.getenv("VOICE_MODE", "stream") != "relay"
+    if use_stream:
+        stream_url = f"{ws_scheme}://{host}/ws/media-stream"
+        xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Connect>
+    <Stream url="{stream_url}">{caller_param}
+    </Stream>
+  </Connect>
+</Response>"""
+        return Response(content=xml, media_type="application/xml")
+
+    ws_url = f"{ws_scheme}://{host}/ws/conversation"
+    clinic = html.escape(os.getenv("CLINIC_NAME", "Smile Dental Clinic"))
+    greeting = html.escape(
+        f"Hello! Thanks for calling {clinic}. I'm your multilingual AI receptionist, "
+        "and you can speak English, Arabic, French, or Russian at any time. "
+        "How can I help you today?"
+    )
     lang_tags = render_twiml_language_tags()
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
@@ -80,6 +96,12 @@ async def twiml_webhook(request: Request) -> Response:
   </Connect>
 </Response>"""
     return Response(content=xml, media_type="application/xml")
+
+
+@app.websocket("/ws/media-stream")
+async def media_stream_ws(ws: WebSocket) -> None:
+    """Twilio Media Streams full-duplex WebSocket (Groq Whisper v3 Turbo 99-lang auto-STT + ElevenLabs ulaw TTS)."""
+    await handle_media_stream_ws(ws, get_db())
 
 
 @app.websocket("/ws/conversation")
@@ -398,8 +420,8 @@ DASHBOARD_HTML = """<!doctype html>
 <body>
   <header>
     <div>
-      <h1>Twilio ConversationRelay — Multilingual Voice AI Clinic Hotline</h1>
-      <div style="color:var(--muted);font-size:13px;margin-top:4px;">Live mid-call EN / AR / FR / RU switching · Barge-in handling · SQLite booking · On-call dentist WhatsApp/SMS triage</div>
+      <h1>Twilio Voice AI — Auto-Multilingual Clinic Hotline</h1>
+      <div style="color:var(--muted);font-size:13px;margin-top:4px;">Zero-prompt auto EN / FR / AR / RU detection (Groq Whisper v3 Turbo) · ElevenLabs streaming voice · Instant barge-in · SQLite &amp; WhatsApp triage</div>
     </div>
     <div class="header-right">
       <div class="lang-bar" id="langBar">
@@ -422,8 +444,8 @@ DASHBOARD_HTML = """<!doctype html>
 
   <div class="rtc-card">
     <div>
-      <strong style="font-size:15px;color:var(--text);">Talk Live Now — Real Twilio Voice WebRTC (ElevenLabs v4)</strong>
-      <div id="rtcStatus" style="margin-top:4px;font-size:13px;color:var(--muted);">Click Start Live Call to speak in English, French, Arabic, or Russian straight from your mic (or dial +1 850-813-5520).</div>
+      <strong style="font-size:15px;color:var(--text);">Talk Live Now — Real Twilio Media Streams WebRTC (Whisper Auto-Lang + ElevenLabs)</strong>
+      <div id="rtcStatus" style="margin-top:4px;font-size:13px;color:var(--muted);">Just speak English, French, Arabic, or Russian naturally at any moment — auto-detected on every sentence (or dial +1 850-813-5520).</div>
     </div>
     <div class="rtc-controls">
       <input id="rtcPhone" value="+77085195860" placeholder="WhatsApp/SMS phone (optional)" style="width:170px;" />

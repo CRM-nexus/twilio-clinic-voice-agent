@@ -6,10 +6,12 @@ from fastapi.testclient import TestClient
 
 from app.clinic_db import ClinicDB
 from app.main import app
+from app.media_stream import frame_rms_ulaw, pcm16_to_wav_bytes, ulaw_to_pcm16
 
 
 def test_twiml_returns_valid_multilingual_conversation_relay(monkeypatch, tmp_path):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "clinic.db"))
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     client = TestClient(app)
     r = client.post("/twiml", headers={"host": "example.modal.run", "x-forwarded-proto": "https"})
     assert r.status_code == 200
@@ -133,3 +135,45 @@ def test_voice_token_generates_valid_twilio_jwt(monkeypatch, tmp_path):
     assert body["ok"] is True
     assert len(body["token"].split(".")) == 3
     assert body["identity"].startswith("judge_")
+
+
+def test_twiml_uses_media_streams_when_elevenlabs_key_set(monkeypatch, tmp_path):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "stream.db"))
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "sk_test_key")
+    client = TestClient(app)
+    r = client.post(
+        "/twiml",
+        headers={"host": "example.modal.run", "x-forwarded-proto": "https"},
+        data={"CallerPhone": "+77085195860"},
+    )
+    assert r.status_code == 200
+    assert '<Stream url="wss://example.modal.run/ws/media-stream">' in r.text
+    assert 'name="callerPhone" value="+77085195860"' in r.text
+
+
+def test_ulaw_vad_and_media_stream_lifecycle(monkeypatch, tmp_path):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "ms.db"))
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    # 0xFF is G.711 u-law silence; 0x00 is peak amplitude
+    assert frame_rms_ulaw(bytes([0xFF] * 160)) == 0.0
+    assert frame_rms_ulaw(bytes([0x00] * 160)) > 10000.0
+    wav = pcm16_to_wav_bytes(ulaw_to_pcm16(bytes([0xFF] * 160)))
+    assert wav[:4] == b"RIFF" and b"WAVE" in wav[:16]
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/media-stream") as ws:
+        ws.send_json(
+            {
+                "event": "start",
+                "start": {
+                    "streamSid": "MZ123",
+                    "callSid": "CA999",
+                    "customParameters": {"callerPhone": "+15550101234"},
+                },
+            }
+        )
+        ws.send_json({"event": "stop"})
+    state = client.get("/api/state").json()
+    ev_types = {e["event_type"] for e in state["call_events"]}
+    assert "call_started" in ev_types
+    assert "call_ended" in ev_types
