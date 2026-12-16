@@ -258,7 +258,7 @@ async def handle_media_stream_ws(ws: WebSocket, db: ClinicDB) -> None:
     call_sid = "unknown"
     caller_phone = ""
     history: list[dict] = []
-    session_state: dict = {"language": "en"}
+    session_state: dict = {"language": "en", "auto_lang": True}
 
     # Audio / VAD state (20ms per inbound Twilio media packet)
     preroll: deque[bytes] = deque(maxlen=12)  # 240ms pre-roll
@@ -278,7 +278,7 @@ async def handle_media_stream_ws(ws: WebSocket, db: ClinicDB) -> None:
     BARGE_RMS_THRESHOLD = 950.0
     BARGE_TRIGGER_FRAMES = 9      # ~180ms sustained human voice to trigger barge-in
     MIN_VOICED_FRAMES = 14        # ~280ms minimum real utterance
-    SILENCE_END_FRAMES = 22       # ~440ms silence -> snappier turn-taking
+    SILENCE_END_FRAMES = 28       # ~560ms silence -> avoids splitting mid-sentence pauses
     MAX_SPEECH_FRAMES = 700       # ~14s safety cap
 
     async def _speak_text(text: str, language: str = "en", use_cache: bool = False) -> None:

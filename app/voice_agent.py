@@ -125,11 +125,19 @@ TOOLS_SCHEMA = [
 ]
 
 
-def build_system_prompt(caller_phone: str, active_lang: str = "en") -> str:
+TOOLS_SCHEMA_AUTO_LANG = [t for t in TOOLS_SCHEMA if t["function"]["name"] != "switch_language"]
+
+
+def build_system_prompt(caller_phone: str, active_lang: str = "en", auto_lang: bool = False) -> str:
     clinic = os.getenv("CLINIC_NAME", "Smile Dental Clinic")
     city = os.getenv("CLINIC_CITY", "Almaty")
     lang_profile = normalize_language(active_lang)
     services_str = ", ".join(f"{v['label']} (${v['price_usd']})" for v in SERVICES.values())
+    lang_rule = (
+        "- Reply directly and fluently in the caller's active language (English, Arabic, French, or Russian). Language switching is handled automatically — NEVER waste a turn announcing that you switched languages; just answer their question immediately.\n"
+        if auto_lang
+        else "- Reply strictly in the caller's active language (English, Arabic, French, or Russian). If the caller asks to switch language (e.g. French, Arabic, Russian, English), call switch_language immediately and reply warmly in that new language.\n"
+    )
     return (
         f"You are the live multilingual telephone AI receptionist for {clinic} in {city}. "
         f"Today's date is {date.today().isoformat()}. The caller's phone number is {caller_phone or 'unknown'}. "
@@ -139,7 +147,7 @@ def build_system_prompt(caller_phone: str, active_lang: str = "en") -> str:
         "- Listen carefully to the caller's LATEST message and answer ONLY what they actually just asked.\n"
         "- Speak naturally like a warm, attentive human receptionist in 1 to 2 short sentences. Never use markdown, bullet lists, or asterisks.\n"
         "- SPOKEN NUMBERS RULE (CRITICAL FOR TTS): Never write digital times (like '14:00' or '10:30'), ISO dates ('2026-12-17'), or currency symbols ('$180') in your spoken reply. ALWAYS spell out times, dates, and prices as natural spoken words in the caller's language! Examples: Arabic 'الساعة الثانية مساءً' and 'مئة وثمانون دولاراً'; Russian 'в два часа дня' and 'сто восемьдесят долларов'; French 'quatorze heures' and 'cent quatre-vingts dollars'; English 'two P M' and 'one hundred eighty dollars'.\n"
-        "- Reply strictly in the caller's active language (English, Arabic, French, or Russian). If the caller asks to switch language (e.g. French, Arabic, Russian, English), call switch_language immediately and reply warmly in that new language.\n"
+        f"{lang_rule}"
         "- If the caller says 'Hello?', 'Allô?', or 'Are you there?', simply reply warmly 'Yes, I'm right here! How can I help you?' in their active language — NEVER re-check or re-book an appointment they already booked.\n"
         "- Always call tools to check real slots before promising a time, and book the EXACT time slot the caller asked for once you have their name, service, date, and time. NEVER silently book a different time slot.\n"
         "- After booking, call send_confirmation_message ONCE with the confirmed date, time, and clinic name written in the caller's active language.\n"
@@ -381,13 +389,14 @@ async def _run_llm_turn(
     call_sid: str,
     caller_phone: str,
     state: dict,
+    tools_schema: list[dict],
 ) -> str | None:
     local_msgs = list(messages)
-    for _ in range(6):
+    for _ in range(5):
         payload: dict = {
             "model": model,
             "messages": local_msgs,
-            "tools": TOOLS_SCHEMA,
+            "tools": tools_schema,
             "tool_choice": "auto",
             "temperature": 0.2,
             "max_tokens": 1024,
@@ -397,6 +406,7 @@ async def _run_llm_turn(
             f"{base_url}/chat/completions",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json=payload,
+            timeout=5.5,
         )
         resp.raise_for_status()
         msg = resp.json()["choices"][0]["message"]
@@ -478,14 +488,18 @@ async def generate_voice_reply(
         history.append({"role": "assistant", "content": reply})
         return reply
 
-    messages = [{"role": "system", "content": build_system_prompt(caller_phone, state.get("language", "en"))}] + history[-10:]
+    auto_lang = bool(state.get("auto_lang"))
+    tools_schema = TOOLS_SCHEMA_AUTO_LANG if auto_lang else TOOLS_SCHEMA
+    messages = [
+        {"role": "system", "content": build_system_prompt(caller_phone, state.get("language", "en"), auto_lang=auto_lang)}
+    ] + history[-10:]
     last_error = ""
 
     client = _get_llm_client()
     for base_url, api_key, model, extra in candidates:
         try:
             content = await _run_llm_turn(
-                client, base_url, api_key, model, extra, messages, db, call_sid, caller_phone, state
+                client, base_url, api_key, model, extra, messages, db, call_sid, caller_phone, state, tools_schema
             )
             if content:
                 history.append({"role": "assistant", "content": content})

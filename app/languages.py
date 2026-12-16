@@ -10,11 +10,13 @@ DEFAULT_ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "tnSpp4vdxKPjI9w0
 DEFAULT_ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "v4").strip() or "v4"
 ELEVENLABS_VOICE_SPEC = f"{DEFAULT_ELEVENLABS_VOICE_ID}-{DEFAULT_ELEVENLABS_MODEL}"
 
+# Use ONE consistent multilingual receptionist voice across EN/FR/AR/RU (with native language_code per turn)
+# so callers always hear the exact same person switching languages seamlessly.
 NATIVE_ELEVENLABS_VOICES: dict[str, str] = {
-    "en": os.getenv("ELEVENLABS_VOICE_EN", "tnSpp4vdxKPjI9w0GnoV").strip() or "tnSpp4vdxKPjI9w0GnoV",  # Hope (American English)
-    "fr": os.getenv("ELEVENLABS_VOICE_FR", "FvmvwvObRqIHojkEGh5N").strip() or "FvmvwvObRqIHojkEGh5N",  # Adina (Native French)
-    "ar": os.getenv("ELEVENLABS_VOICE_AR", "u0TsaWvt0v8migutHM3M").strip() or "u0TsaWvt0v8migutHM3M",  # Ghizlane (Modern Standard Arabic)
-    "ru": os.getenv("ELEVENLABS_VOICE_RU", "ymDCYd8puC7gYjxIamPt").strip() or "ymDCYd8puC7gYjxIamPt",  # Marina (Native Russian)
+    "en": os.getenv("ELEVENLABS_VOICE_EN", DEFAULT_ELEVENLABS_VOICE_ID).strip() or DEFAULT_ELEVENLABS_VOICE_ID,
+    "fr": os.getenv("ELEVENLABS_VOICE_FR", DEFAULT_ELEVENLABS_VOICE_ID).strip() or DEFAULT_ELEVENLABS_VOICE_ID,
+    "ar": os.getenv("ELEVENLABS_VOICE_AR", DEFAULT_ELEVENLABS_VOICE_ID).strip() or DEFAULT_ELEVENLABS_VOICE_ID,
+    "ru": os.getenv("ELEVENLABS_VOICE_RU", DEFAULT_ELEVENLABS_VOICE_ID).strip() or DEFAULT_ELEVENLABS_VOICE_ID,
 }
 
 
