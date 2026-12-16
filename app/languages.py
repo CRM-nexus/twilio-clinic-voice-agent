@@ -6,8 +6,9 @@ import os
 import re
 from dataclasses import dataclass
 
-DEFAULT_ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM").strip() or "21m00Tcm4TlvDq8ikWAM"
-ELEVENLABS_VOICE_SPEC = f"{DEFAULT_ELEVENLABS_VOICE_ID}-flash_v2_5-1.0_0.5_0.75"
+DEFAULT_ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "tnSpp4vdxKPjI9w0GnoV").strip() or "tnSpp4vdxKPjI9w0GnoV"
+DEFAULT_ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "v4").strip() or "v4"
+ELEVENLABS_VOICE_SPEC = f"{DEFAULT_ELEVENLABS_VOICE_ID}-{DEFAULT_ELEVENLABS_MODEL}"
 
 
 @dataclass(frozen=True)
