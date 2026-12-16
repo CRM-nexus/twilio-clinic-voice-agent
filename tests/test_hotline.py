@@ -17,6 +17,8 @@ def test_twiml_returns_valid_multilingual_conversation_relay(monkeypatch, tmp_pa
     assert "<ConversationRelay" in r.text
     assert 'url="wss://example.modal.run/ws/conversation"' in r.text
     assert 'interruptible="true"' in r.text
+    assert 'ttsProvider="ElevenLabs"' in r.text
+    assert "flash_v2_5" in r.text
     for code in ('code="en-US"', 'code="fr-FR"', 'code="ru-RU"', 'code="ar-XA"'):
         assert code in r.text
 

@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app.clinic_db import ClinicDB
-from app.languages import normalize_language, render_twiml_language_tags
+from app.languages import ELEVENLABS_VOICE_SPEC, normalize_language, render_twiml_language_tags
 from app.notifier import notify_on_call_dentist
 from app.voice_agent import generate_voice_reply
 
@@ -60,8 +60,8 @@ async def twiml_webhook(request: Request) -> Response:
       welcomeGreeting="{greeting}"
       interruptible="true"
       language="en-US"
-      ttsProvider="Google"
-      voice="en-US-Journey-F"
+      ttsProvider="ElevenLabs"
+      voice="{ELEVENLABS_VOICE_SPEC}"
       transcriptionProvider="Deepgram"
       speechModel="nova-2-general"
     >
@@ -396,7 +396,7 @@ DASHBOARD_HTML = """<!doctype html>
     </div>
   </div>
 
-  <footer>Built by Nexora AI, Inc. (NVIDIA Inception Program Member) · Twilio ConversationRelay Voice AI Hackathon</footer>
+  <footer>Built by Nexora AI, Inc. (NVIDIA Inception &amp; ElevenLabs Grants Member) · Twilio ConversationRelay Voice AI Hackathon</footer>
 
   <script>
     let currentLang = 'en';

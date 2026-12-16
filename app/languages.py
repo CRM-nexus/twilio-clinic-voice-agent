@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
+
+DEFAULT_ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM").strip() or "21m00Tcm4TlvDq8ikWAM"
+ELEVENLABS_VOICE_SPEC = f"{DEFAULT_ELEVENLABS_VOICE_ID}-flash_v2_5-1.0_0.5_0.75"
 
 
 @dataclass(frozen=True)
@@ -24,8 +28,8 @@ LANGUAGES: dict[str, LanguageProfile] = {
         bcp47="en-US",
         label="English",
         native_name="English",
-        tts_provider="Google",
-        voice="en-US-Journey-F",
+        tts_provider="ElevenLabs",
+        voice=ELEVENLABS_VOICE_SPEC,
         transcription_provider="Deepgram",
         speech_model="nova-2-general",
     ),
@@ -34,8 +38,8 @@ LANGUAGES: dict[str, LanguageProfile] = {
         bcp47="fr-FR",
         label="French",
         native_name="Français",
-        tts_provider="Google",
-        voice="fr-FR-Neural2-A",
+        tts_provider="ElevenLabs",
+        voice=ELEVENLABS_VOICE_SPEC,
         transcription_provider="Deepgram",
         speech_model="nova-2-general",
     ),
@@ -44,8 +48,8 @@ LANGUAGES: dict[str, LanguageProfile] = {
         bcp47="ru-RU",
         label="Russian",
         native_name="Русский",
-        tts_provider="Google",
-        voice="ru-RU-Wavenet-A",
+        tts_provider="ElevenLabs",
+        voice=ELEVENLABS_VOICE_SPEC,
         transcription_provider="Deepgram",
         speech_model="nova-2-general",
     ),
@@ -54,8 +58,8 @@ LANGUAGES: dict[str, LanguageProfile] = {
         bcp47="ar-XA",
         label="Arabic",
         native_name="العربية",
-        tts_provider="Google",
-        voice="ar-XA-Wavenet-A",
+        tts_provider="ElevenLabs",
+        voice=ELEVENLABS_VOICE_SPEC,
         transcription_provider="Google",
         speech_model=None,
     ),
