@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import html
 import os
+import time
 from contextlib import suppress
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -205,6 +207,54 @@ class SimTurn(BaseModel):
     language: str = "en"
 
 
+class OutboundCallRequest(BaseModel):
+    to_phone: str
+
+
+_OUTBOUND_TIMESTAMPS: list[float] = []
+
+
+@app.post("/api/call-me")
+async def trigger_outbound_demo_call(request: Request, body: OutboundCallRequest) -> JSONResponse:
+    """Place a live Twilio ConversationRelay call to a judge or tester's phone (rate-limited)."""
+    now = time.time()
+    _OUTBOUND_TIMESTAMPS[:] = [ts for ts in _OUTBOUND_TIMESTAMPS if now - ts < 3600]
+    if len(_OUTBOUND_TIMESTAMPS) >= 10:
+        return JSONResponse({"ok": False, "error": "Hourly demo call limit reached. Try again later."}, status_code=429)
+
+    to_phone = body.to_phone.strip()
+    if not to_phone.startswith("+") or len("".join(ch for ch in to_phone if ch.isdigit())) < 10:
+        return JSONResponse({"ok": False, "error": "Enter a valid E.164 phone number starting with + (e.g. +15551234567)."}, status_code=400)
+
+    sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    from_num = os.getenv("TWILIO_PHONE_NUMBER", "").strip()
+    if not (sid and token and from_num):
+        return JSONResponse({"ok": False, "error": "Twilio outbound credentials not configured yet."}, status_code=503)
+
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    scheme = "https" if proto == "https" or "modal.run" in host else "http"
+    twiml_url = f"{scheme}://{host}/twiml"
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(
+                f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
+                auth=(sid, token),
+                data={"To": to_phone, "From": from_num, "Url": twiml_url, "Method": "POST"},
+            )
+        if r.status_code not in (200, 201):
+            return JSONResponse({"ok": False, "error": f"Twilio error {r.status_code}: {r.text[:200]}"}, status_code=502)
+        payload = r.json()
+        _OUTBOUND_TIMESTAMPS.append(now)
+        db = get_db()
+        db.log_event(payload.get("sid", "outbound"), to_phone, "outbound_demo_call", {"from": from_num, "to": to_phone})
+        return JSONResponse({"ok": True, "call_sid": payload.get("sid"), "from": from_num, "to": to_phone})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=502)
+
+
 @app.post("/api/simulate")
 async def simulate_turn(body: SimTurn) -> JSONResponse:
     """Allow judges to test multilingual switching, booking, and urgent escalation from the dashboard."""
@@ -332,6 +382,12 @@ DASHBOARD_HTML = """<!doctype html>
         <button class="preset-btn danger" onclick="runPreset('Emergency! My tooth broke and it is bleeding badly')">URGENT: Dentist Alert</button>
       </div>
       <div id="simReply" style="margin-top:10px;font-size:13px;color:var(--ok);"></div>
+      <h2 style="margin-top:18px;">Live Phone Test (Twilio Calls You)</h2>
+      <div class="sim">
+        <input id="callPhone" placeholder="+15551234567 or +77085195860" />
+        <button onclick="callMe()">Call Me Now</button>
+      </div>
+      <div id="callStatus" style="margin-top:8px;font-size:12px;color:var(--muted);">Or dial +1 (850) 813-5520 directly</div>
     </div>
 
     <div class="card" style="grid-column:1/-1;">
@@ -400,7 +456,49 @@ DASHBOARD_HTML = """<!doctype html>
       updateLangBar(d.language);
       document.getElementById('simReply').innerText = `[${(d.language||'en').toUpperCase()}] AI: ` + d.reply;
       inp.value = '';
-      refresh();
+      async function callMe() {
+      const inp = document.getElementById('callPhone');
+      const st = document.getElementById('callStatus');
+      if (!inp.value.trim()) return;
+      st.style.color = 'var(--accent)';
+      st.innerText = 'Placing live Twilio ConversationRelay call...';
+      const r = await fetch('/api/call-me', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({to_phone:inp.value.trim()})
+      });
+      const d = await r.json();
+      if (d.ok) {
+        st.style.color = 'var(--ok)';
+        st.innerText = `Ringing ${d.to} from ${d.from} (SID: ${d.call_sid})`;
+        refresh();
+      } else {
+        st.style.color = 'var(--danger)';
+        st.innerText = d.error || 'Could not place call';
+      }
+    }
+    refresh();
+    }
+    async function callMe() {
+      const inp = document.getElementById('callPhone');
+      const st = document.getElementById('callStatus');
+      if (!inp.value.trim()) return;
+      st.style.color = 'var(--accent)';
+      st.innerText = 'Placing live Twilio ConversationRelay call...';
+      const r = await fetch('/api/call-me', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({to_phone:inp.value.trim()})
+      });
+      const d = await r.json();
+      if (d.ok) {
+        st.style.color = 'var(--ok)';
+        st.innerText = `Ringing ${d.to} from ${d.from} (SID: ${d.call_sid})`;
+        refresh();
+      } else {
+        st.style.color = 'var(--danger)';
+        st.innerText = d.error || 'Could not place call';
+      }
     }
     refresh();
     setInterval(refresh, 2000);
