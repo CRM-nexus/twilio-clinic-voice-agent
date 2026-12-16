@@ -19,7 +19,7 @@ def test_twiml_returns_valid_multilingual_conversation_relay(monkeypatch, tmp_pa
     assert 'interruptible="true"' in r.text
     assert 'ttsProvider="ElevenLabs"' in r.text
     assert "tnSpp4vdxKPjI9w0GnoV-v4" in r.text
-    for code in ('code="en-US"', 'code="fr-FR"', 'code="ru-RU"', 'code="ar-XA"'):
+    for code in ('code="en-US"', 'code="fr-FR"', 'code="ru-RU"', 'code="ar-SA"'):
         assert code in r.text
 
 
@@ -73,7 +73,7 @@ def test_conversation_relay_websocket_multilingual_switching_barge_in_and_urgent
         # 4. Mid-call switch to Arabic
         ws.send_json({"type": "prompt", "voicePrompt": "مرحبا، هل يمكننا التحدث بالعربية الآن؟"})
         lang_ar = ws.receive_json()
-        assert lang_ar == {"type": "language", "ttsLanguage": "ar-XA", "transcriptionLanguage": "ar-XA"}
+        assert lang_ar == {"type": "language", "ttsLanguage": "ar-SA", "transcriptionLanguage": "ar-SA"}
         msg_ar = ws.receive_json()
         assert msg_ar["type"] == "text"
         assert "العربية" in msg_ar["token"]

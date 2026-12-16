@@ -56,13 +56,13 @@ LANGUAGES: dict[str, LanguageProfile] = {
     ),
     "ar": LanguageProfile(
         key="ar",
-        bcp47="ar-XA",
+        bcp47="ar-SA",
         label="Arabic",
         native_name="العربية",
         tts_provider="ElevenLabs",
         voice=ELEVENLABS_VOICE_SPEC,
         transcription_provider="Google",
-        speech_model=None,
+        speech_model="telephony",
     ),
 }
 
@@ -84,6 +84,7 @@ _ALIASES: dict[str, str] = {
     "русский": "ru",
     "russe": "ru",
     "ar": "ar",
+    "ar-sa": "ar",
     "ar-xa": "ar",
     "arabic": "ar",
     "arabe": "ar",

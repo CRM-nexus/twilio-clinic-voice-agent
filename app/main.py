@@ -35,7 +35,7 @@ async def health() -> dict:
     return {
         "status": "ok",
         "clinic": os.getenv("CLINIC_NAME", "Smile Dental Clinic"),
-        "languages": ["en-US", "fr-FR", "ru-RU", "ar-XA"],
+        "languages": ["en-US", "fr-FR", "ru-RU", "ar-SA"],
     }
 
 
