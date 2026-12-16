@@ -149,23 +149,23 @@ async def transcribe_groq_whisper(ulaw_chunks: list[bytes]) -> tuple[str, str]:
 
 
 async def synthesize_elevenlabs_ulaw(text: str, language: str = "en") -> bytes:
-    """Fetch complete 8kHz u-law bytes from ElevenLabs flash_v2_5 using a native voice + language_code."""
+    """Fetch complete 8kHz u-law bytes from ElevenLabs eleven_v4_turbo (Alex's exact multilingual engine)."""
     api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
     lang_code = (language or "en").strip().lower()[:2]
     voice_id = voice_id_for_language(lang_code)
-    model_id = os.getenv("ELEVENLABS_STREAM_MODEL", "eleven_flash_v2_5").strip() or "eleven_flash_v2_5"
+    model_id = os.getenv("ELEVENLABS_STREAM_MODEL", "eleven_v4_turbo").strip() or "eleven_v4_turbo"
     if not api_key or not text.strip():
         return b""
 
     client = _get_audio_client()
     r = await client.post(
-        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream?output_format=ulaw_8000&optimize_streaming_latency=4",
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream?output_format=ulaw_8000",
         headers={"xi-api-key": api_key, "Content-Type": "application/json"},
         json={
             "text": text,
             "model_id": model_id,
             "language_code": lang_code,
-            "voice_settings": {"stability": 0.55, "similarity_boost": 0.78},
+            "voice_settings": {"stability": 0.5, "similarity_boost": 0.8},
         },
     )
     r.raise_for_status()
@@ -198,18 +198,15 @@ async def stream_elevenlabs_to_twilio(
     mark_name: str,
     language: str = "en",
 ) -> None:
-    """Stream native-voice ElevenLabs flash_v2_5 ulaw_8000 bytes directly to Twilio as they arrive."""
+    """Stream ElevenLabs eleven_v4_turbo ulaw_8000 bytes directly to Twilio as they arrive."""
     api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
     lang_code = (language or "en").strip().lower()[:2]
     voice_id = voice_id_for_language(lang_code)
-    model_id = os.getenv("ELEVENLABS_STREAM_MODEL", "eleven_flash_v2_5").strip() or "eleven_flash_v2_5"
+    model_id = os.getenv("ELEVENLABS_STREAM_MODEL", "eleven_v4_turbo").strip() or "eleven_v4_turbo"
     if not api_key or not text.strip():
         return
 
-    url = (
-        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"
-        "?output_format=ulaw_8000&optimize_streaming_latency=4"
-    )
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream?output_format=ulaw_8000"
     client = _get_audio_client()
     async with client.stream(
         "POST",
@@ -219,7 +216,7 @@ async def stream_elevenlabs_to_twilio(
             "text": text,
             "model_id": model_id,
             "language_code": lang_code,
-            "voice_settings": {"stability": 0.55, "similarity_boost": 0.78},
+            "voice_settings": {"stability": 0.5, "similarity_boost": 0.8},
         },
     ) as resp:
         resp.raise_for_status()

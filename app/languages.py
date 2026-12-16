@@ -6,7 +6,8 @@ import os
 import re
 from dataclasses import dataclass
 
-DEFAULT_ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "tnSpp4vdxKPjI9w0GnoV").strip() or "tnSpp4vdxKPjI9w0GnoV"
+# Alex's exact ElevenLabs v4 Turbo multilingual voice from Nexora AI (natural EN/FR/AR/RU in one voice)
+DEFAULT_ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "iP95p4xoKVk53GoZ742B").strip() or "iP95p4xoKVk53GoZ742B"
 DEFAULT_ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "v4").strip() or "v4"
 ELEVENLABS_VOICE_SPEC = f"{DEFAULT_ELEVENLABS_VOICE_ID}-{DEFAULT_ELEVENLABS_MODEL}"
 

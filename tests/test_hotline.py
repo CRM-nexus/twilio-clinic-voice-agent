@@ -21,7 +21,7 @@ def test_twiml_returns_valid_multilingual_conversation_relay(monkeypatch, tmp_pa
     assert 'interruptible="any"' in r.text
     assert 'transcriptionProvider="Google"' in r.text
     assert 'ttsProvider="ElevenLabs"' in r.text
-    assert "tnSpp4vdxKPjI9w0GnoV-v4" in r.text
+    assert "iP95p4xoKVk53GoZ742B-v4" in r.text
     for code in ('code="en-US"', 'code="fr-FR"', 'code="ru-RU"', 'code="ar-SA"'):
         assert code in r.text
 
