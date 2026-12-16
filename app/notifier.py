@@ -13,7 +13,8 @@ async def send_confirmation_message(phone: str, text: str) -> dict:
     sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
     token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
     from_num = os.getenv("TWILIO_PHONE_NUMBER", "").strip()
-    if sid and token and from_num and phone and phone.startswith("+"):
+    # Only send Twilio SMS to +1 (US/Canada) to avoid international SMS spam & fees; use free WAHA WhatsApp for international numbers
+    if sid and token and from_num and phone and phone.startswith("+1"):
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
                 r = await client.post(

@@ -448,7 +448,7 @@ DASHBOARD_HTML = """<!doctype html>
       <div id="rtcStatus" style="margin-top:4px;font-size:13px;color:var(--muted);">Just speak English, French, Arabic, or Russian naturally at any moment — auto-detected on every sentence (or dial +1 850-813-5520).</div>
     </div>
     <div class="rtc-controls">
-      <input id="rtcPhone" value="+77085195860" placeholder="WhatsApp/SMS phone (optional)" style="width:170px;" />
+      <input id="rtcPhone" value="" placeholder="Optional phone for confirmation" style="width:205px;" />
       <button id="btnStartCall" class="btn-call" onclick="startWebRTCCall()">Start Live Call (Mic)</button>
       <button id="btnHangup" class="btn-hangup" onclick="hangupWebRTCCall()">Hang Up</button>
       <button class="preset-btn" onclick="resetDemo()">Reset Demo</button>

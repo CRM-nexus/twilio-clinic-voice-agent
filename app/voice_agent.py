@@ -8,6 +8,7 @@ LLM_API_KEY is unset so automated tests and local demos run cleanly.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -174,32 +175,58 @@ async def execute_tool(
         patient_name = args.get("patient_name", "Caller")
         symptoms = args.get("symptoms", "Urgent dental pain")
         severity = args.get("severity", "high")
-        res = db.escalate_urgent_case(
-            patient_name=patient_name,
-            phone=caller_phone,
-            symptoms=symptoms,
-            severity=severity,
-            language=active_lang,
-        )
-        dentist_alert = await notify_on_call_dentist(
-            patient_name=patient_name,
-            caller_phone=caller_phone,
-            symptoms=symptoms,
-            severity=severity,
-            language=active_lang,
-        )
-        status_label = (
-            "sent_whatsapp"
-            if dentist_alert.get("whatsapp") == "sent"
-            else "sent_sms"
-            if dentist_alert.get("sms") == "sent"
-            else "logged_only"
-        )
-        db.update_urgent_alert_status(int(res["alert_id"]), status_label)
-        res["dentist_notified"] = status_label
-        res["dentist_alert"] = dentist_alert
+        already_alerted = bool((session_state or {}).get("urgent_alert_sent"))
+        if already_alerted:
+            res = {
+                "ok": True,
+                "already_escalated": True,
+                "dentist_notified": "already_sent",
+                "message": "On-call dentist was already alerted earlier on this call.",
+            }
+        else:
+            if session_state is not None:
+                session_state["urgent_alert_sent"] = True
+            res = db.escalate_urgent_case(
+                patient_name=patient_name,
+                phone=caller_phone,
+                symptoms=symptoms,
+                severity=severity,
+                language=active_lang,
+                dentist_notified="dispatched_async",
+            )
+            alert_id = int(res["alert_id"])
+
+            async def _bg_dentist_alert() -> None:
+                try:
+                    dentist_alert = await notify_on_call_dentist(
+                        patient_name=patient_name,
+                        caller_phone=caller_phone,
+                        symptoms=symptoms,
+                        severity=severity,
+                        language=active_lang,
+                    )
+                    status_label = (
+                        "sent_whatsapp"
+                        if dentist_alert.get("whatsapp") == "sent"
+                        else "sent_sms"
+                        if dentist_alert.get("sms") == "sent"
+                        else "logged_only"
+                    )
+                    db.update_urgent_alert_status(alert_id, status_label)
+                except Exception:
+                    db.update_urgent_alert_status(alert_id, "logged_only")
+
+            asyncio.create_task(_bg_dentist_alert())
+            res["dentist_notified"] = "dispatched_async"
     elif name == "send_confirmation_message":
-        res = await send_confirmation_message(caller_phone, args.get("message", ""))
+        if (session_state or {}).get("confirmation_sent"):
+            res = {"ok": True, "already_sent": True, "sms": "skipped", "whatsapp": "skipped"}
+        else:
+            if session_state is not None:
+                session_state["confirmation_sent"] = True
+            msg_text = args.get("message", "")
+            asyncio.create_task(send_confirmation_message(caller_phone, msg_text))
+            res = {"ok": True, "dispatched_async": True, "phone": caller_phone}
     elif name == "switch_language":
         target = normalize_language(args.get("language"))
         prev = normalize_language(active_lang)
