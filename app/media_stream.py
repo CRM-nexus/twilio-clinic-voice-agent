@@ -23,8 +23,17 @@ import httpx
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.clinic_db import ClinicDB
-from app.languages import DEFAULT_ELEVENLABS_VOICE_ID, detect_language, normalize_language
+from app.languages import detect_language, normalize_language, voice_id_for_language
 from app.voice_agent import generate_voice_reply
+
+_SHARED_AUDIO_CLIENT: httpx.AsyncClient | None = None
+
+
+def _get_audio_client() -> httpx.AsyncClient:
+    global _SHARED_AUDIO_CLIENT
+    if _SHARED_AUDIO_CLIENT is None or _SHARED_AUDIO_CLIENT.is_closed:
+        _SHARED_AUDIO_CLIENT = httpx.AsyncClient(timeout=22.0)
+    return _SHARED_AUDIO_CLIENT
 
 # Standard ITU-T G.711 u-law -> 16-bit linear PCM lookup table (zero native deps)
 def _build_ulaw_table() -> list[int]:
@@ -110,19 +119,19 @@ async def transcribe_groq_whisper(ulaw_chunks: list[bytes]) -> tuple[str, str]:
     wav_data = pcm16_to_wav_bytes(pcm, sample_rate=8000)
     base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(
-            f"{base_url}/audio/transcriptions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            data={
-                "model": "whisper-large-v3-turbo",
-                "response_format": "verbose_json",
-                "temperature": "0",
-            },
-            files={"file": ("caller.wav", wav_data, "audio/wav")},
-        )
-        resp.raise_for_status()
-        data = resp.json()
+    client = _get_audio_client()
+    resp = await client.post(
+        f"{base_url}/audio/transcriptions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        data={
+            "model": "whisper-large-v3-turbo",
+            "response_format": "verbose_json",
+            "temperature": "0",
+        },
+        files={"file": ("caller.wav", wav_data, "audio/wav")},
+    )
+    resp.raise_for_status()
+    data = resp.json()
 
     text = (data.get("text") or "").strip()
     if not text or text.lower() in _HALLUCINATIONS:
@@ -139,26 +148,28 @@ async def transcribe_groq_whisper(ulaw_chunks: list[bytes]) -> tuple[str, str]:
     return text, mapped
 
 
-async def synthesize_elevenlabs_ulaw(text: str) -> bytes:
-    """Fetch complete 8kHz u-law bytes from ElevenLabs flash_v2_5 (used for cached greeting)."""
+async def synthesize_elevenlabs_ulaw(text: str, language: str = "en") -> bytes:
+    """Fetch complete 8kHz u-law bytes from ElevenLabs flash_v2_5 using a native voice + language_code."""
     api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
-    voice_id = os.getenv("ELEVENLABS_VOICE_ID", DEFAULT_ELEVENLABS_VOICE_ID).strip() or DEFAULT_ELEVENLABS_VOICE_ID
+    lang_code = (language or "en").strip().lower()[:2]
+    voice_id = voice_id_for_language(lang_code)
     model_id = os.getenv("ELEVENLABS_STREAM_MODEL", "eleven_flash_v2_5").strip() or "eleven_flash_v2_5"
     if not api_key or not text.strip():
         return b""
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        r = await client.post(
-            f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream?output_format=ulaw_8000&optimize_streaming_latency=3",
-            headers={"xi-api-key": api_key, "Content-Type": "application/json"},
-            json={
-                "text": text,
-                "model_id": model_id,
-                "voice_settings": {"stability": 0.5, "similarity_boost": 0.78},
-            },
-        )
-        r.raise_for_status()
-        return r.content
+    client = _get_audio_client()
+    r = await client.post(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream?output_format=ulaw_8000&optimize_streaming_latency=4",
+        headers={"xi-api-key": api_key, "Content-Type": "application/json"},
+        json={
+            "text": text,
+            "model_id": model_id,
+            "language_code": lang_code,
+            "voice_settings": {"stability": 0.55, "similarity_boost": 0.78},
+        },
+    )
+    r.raise_for_status()
+    return r.content
 
 
 async def stream_ulaw_to_twilio(
@@ -185,53 +196,56 @@ async def stream_elevenlabs_to_twilio(
     stream_sid: str,
     text: str,
     mark_name: str,
+    language: str = "en",
 ) -> None:
-    """Stream ElevenLabs flash_v2_5 ulaw_8000 bytes directly to Twilio Media Streams as they arrive."""
+    """Stream native-voice ElevenLabs flash_v2_5 ulaw_8000 bytes directly to Twilio as they arrive."""
     api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
-    voice_id = os.getenv("ELEVENLABS_VOICE_ID", DEFAULT_ELEVENLABS_VOICE_ID).strip() or DEFAULT_ELEVENLABS_VOICE_ID
+    lang_code = (language or "en").strip().lower()[:2]
+    voice_id = voice_id_for_language(lang_code)
     model_id = os.getenv("ELEVENLABS_STREAM_MODEL", "eleven_flash_v2_5").strip() or "eleven_flash_v2_5"
     if not api_key or not text.strip():
         return
 
     url = (
         f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"
-        "?output_format=ulaw_8000&optimize_streaming_latency=3"
+        "?output_format=ulaw_8000&optimize_streaming_latency=4"
     )
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        async with client.stream(
-            "POST",
-            url,
-            headers={"xi-api-key": api_key, "Content-Type": "application/json"},
-            json={
-                "text": text,
-                "model_id": model_id,
-                "voice_settings": {"stability": 0.5, "similarity_boost": 0.78},
-            },
-        ) as resp:
-            resp.raise_for_status()
-            buf = bytearray()
-            async for raw in resp.aiter_bytes():
-                if not raw:
-                    continue
-                buf.extend(raw)
-                while len(buf) >= 640:
-                    chunk = bytes(buf[:640])
-                    del buf[:640]
-                    await ws.send_json(
-                        {
-                            "event": "media",
-                            "streamSid": stream_sid,
-                            "media": {"payload": base64.b64encode(chunk).decode("ascii")},
-                        }
-                    )
-            if buf:
+    client = _get_audio_client()
+    async with client.stream(
+        "POST",
+        url,
+        headers={"xi-api-key": api_key, "Content-Type": "application/json"},
+        json={
+            "text": text,
+            "model_id": model_id,
+            "language_code": lang_code,
+            "voice_settings": {"stability": 0.55, "similarity_boost": 0.78},
+        },
+    ) as resp:
+        resp.raise_for_status()
+        buf = bytearray()
+        async for raw in resp.aiter_bytes():
+            if not raw:
+                continue
+            buf.extend(raw)
+            while len(buf) >= 320:
+                chunk = bytes(buf[:320])
+                del buf[:320]
                 await ws.send_json(
                     {
                         "event": "media",
                         "streamSid": stream_sid,
-                        "media": {"payload": base64.b64encode(bytes(buf)).decode("ascii")},
+                        "media": {"payload": base64.b64encode(chunk).decode("ascii")},
                     }
                 )
+        if buf:
+            await ws.send_json(
+                {
+                    "event": "media",
+                    "streamSid": stream_sid,
+                    "media": {"payload": base64.b64encode(bytes(buf)).decode("ascii")},
+                }
+            )
     await ws.send_json(
         {"event": "mark", "streamSid": stream_sid, "mark": {"name": mark_name}}
     )
@@ -264,10 +278,10 @@ async def handle_media_stream_ws(ws: WebSocket, db: ClinicDB) -> None:
     BARGE_RMS_THRESHOLD = 950.0
     BARGE_TRIGGER_FRAMES = 9      # ~180ms sustained human voice to trigger barge-in
     MIN_VOICED_FRAMES = 14        # ~280ms minimum real utterance
-    SILENCE_END_FRAMES = 30       # ~600ms silence -> end of caller turn
+    SILENCE_END_FRAMES = 22       # ~440ms silence -> snappier turn-taking
     MAX_SPEECH_FRAMES = 700       # ~14s safety cap
 
-    async def _speak_text(text: str, use_cache: bool = False) -> None:
+    async def _speak_text(text: str, language: str = "en", use_cache: bool = False) -> None:
         nonlocal is_speaking, pending_mark, mark_counter
         if not stream_sid or not text.strip():
             return
@@ -277,17 +291,18 @@ async def handle_media_stream_ws(ws: WebSocket, db: ClinicDB) -> None:
         is_speaking = True
         try:
             if use_cache:
-                cached = _GREETING_CACHE.get(text)
+                cache_key = f"{language}:{text}"
+                cached = _GREETING_CACHE.get(cache_key)
                 if not cached:
-                    cached = await synthesize_elevenlabs_ulaw(text)
+                    cached = await synthesize_elevenlabs_ulaw(text, language=language)
                     if cached:
-                        _GREETING_CACHE[text] = cached
+                        _GREETING_CACHE[cache_key] = cached
                 if cached:
                     await stream_ulaw_to_twilio(ws, stream_sid, cached, mark_name)
                 else:
                     is_speaking = False
             else:
-                await stream_elevenlabs_to_twilio(ws, stream_sid, text, mark_name)
+                await stream_elevenlabs_to_twilio(ws, stream_sid, text, mark_name, language=language)
         except asyncio.CancelledError:
             is_speaking = False
             raise
@@ -331,13 +346,14 @@ async def handle_media_stream_ws(ws: WebSocket, db: ClinicDB) -> None:
             reply = await generate_voice_reply(
                 db, call_sid, caller_phone, history, text, session_state=session_state
             )
+            active_lang = session_state.get("language", target_key)
             db.log_event(
                 call_sid,
                 caller_phone,
                 "agent_speech",
-                {"text": reply, "language": session_state.get("language", target_key)},
+                {"text": reply, "language": active_lang, "voice_id": voice_id_for_language(active_lang)},
             )
-            await _speak_text(reply, use_cache=False)
+            await _speak_text(reply, language=active_lang, use_cache=False)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -368,7 +384,7 @@ async def handle_media_stream_ws(ws: WebSocket, db: ClinicDB) -> None:
                     "Speak English, French, Arabic, or Russian naturally at any time — how can I help you today?"
                 )
                 db.log_event(call_sid, caller_phone, "agent_speech", {"text": greeting, "language": "en"})
-                active_task = asyncio.create_task(_speak_text(greeting, use_cache=True))
+                active_task = asyncio.create_task(_speak_text(greeting, language="en", use_cache=True))
 
             elif ev == "mark":
                 mark_name = (data.get("mark") or {}).get("name", "")

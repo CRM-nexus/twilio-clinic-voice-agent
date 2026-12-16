@@ -138,6 +138,7 @@ def build_system_prompt(caller_phone: str, active_lang: str = "en") -> str:
         "VOICE RULES (CRITICAL — FOLLOW STRICTLY):\n"
         "- Listen carefully to the caller's LATEST message and answer ONLY what they actually just asked.\n"
         "- Speak naturally like a warm, attentive human receptionist in 1 to 2 short sentences. Never use markdown, bullet lists, or asterisks.\n"
+        "- SPOKEN NUMBERS RULE (CRITICAL FOR TTS): Never write digital times (like '14:00' or '10:30'), ISO dates ('2026-12-17'), or currency symbols ('$180') in your spoken reply. ALWAYS spell out times, dates, and prices as natural spoken words in the caller's language! Examples: Arabic 'الساعة الثانية مساءً' and 'مئة وثمانون دولاراً'; Russian 'в два часа дня' and 'сто восемьдесят долларов'; French 'quatorze heures' and 'cent quatre-vingts dollars'; English 'two P M' and 'one hundred eighty dollars'.\n"
         "- Reply strictly in the caller's active language (English, Arabic, French, or Russian). If the caller asks to switch language (e.g. French, Arabic, Russian, English), call switch_language immediately and reply warmly in that new language.\n"
         "- If the caller says 'Hello?', 'Allô?', or 'Are you there?', simply reply warmly 'Yes, I'm right here! How can I help you?' in their active language — NEVER re-check or re-book an appointment they already booked.\n"
         "- Always call tools to check real slots before promising a time, and book the EXACT time slot the caller asked for once you have their name, service, date, and time. NEVER silently book a different time slot.\n"
@@ -424,6 +425,16 @@ async def _run_llm_turn(
     return None
 
 
+_SHARED_LLM_CLIENT: httpx.AsyncClient | None = None
+
+
+def _get_llm_client() -> httpx.AsyncClient:
+    global _SHARED_LLM_CLIENT
+    if _SHARED_LLM_CLIENT is None or _SHARED_LLM_CLIENT.is_closed:
+        _SHARED_LLM_CLIENT = httpx.AsyncClient(timeout=18.0)
+    return _SHARED_LLM_CLIENT
+
+
 async def generate_voice_reply(
     db: ClinicDB,
     call_sid: str,
@@ -470,19 +481,19 @@ async def generate_voice_reply(
     messages = [{"role": "system", "content": build_system_prompt(caller_phone, state.get("language", "en"))}] + history[-10:]
     last_error = ""
 
-    async with httpx.AsyncClient(timeout=18.0) as client:
-        for base_url, api_key, model, extra in candidates:
-            try:
-                content = await _run_llm_turn(
-                    client, base_url, api_key, model, extra, messages, db, call_sid, caller_phone, state
-                )
-                if content:
-                    history.append({"role": "assistant", "content": content})
-                    return content
-            except Exception as exc:
-                last_error = f"{model}: {type(exc).__name__}: {exc}"
-                db.log_event(call_sid, caller_phone, "llm_failover", {"model": model, "error": last_error[:240]})
-                continue
+    client = _get_llm_client()
+    for base_url, api_key, model, extra in candidates:
+        try:
+            content = await _run_llm_turn(
+                client, base_url, api_key, model, extra, messages, db, call_sid, caller_phone, state
+            )
+            if content:
+                history.append({"role": "assistant", "content": content})
+                return content
+        except Exception as exc:
+            last_error = f"{model}: {type(exc).__name__}: {exc}"
+            db.log_event(call_sid, caller_phone, "llm_failover", {"model": model, "error": last_error[:240]})
+            continue
 
     db.log_event(call_sid, caller_phone, "llm_fallback", {"error": last_error[:240] or "empty_response"})
     reply = await _fallback_reply(db, call_sid, caller_phone, user_text, session_state=state)
