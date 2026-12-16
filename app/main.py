@@ -93,8 +93,10 @@ async def conversation_ws(ws: WebSocket) -> None:
     inflight_task: asyncio.Task | None = None
 
     async def _handle_prompt(voice_prompt: str, stt_lang: str = "") -> None:
-        db.log_event(call_sid, caller_phone, "caller_speech", {"text": voice_prompt, "stt_lang": stt_lang})
-        if stt_lang and stt_lang[:2].lower() in ("en", "fr", "ru", "ar"):
+        cleaned_prompt = voice_prompt.lstrip("\u200e\u200f").strip()
+        db.log_event(call_sid, caller_phone, "caller_speech", {"text": cleaned_prompt, "stt_lang": stt_lang})
+        word_count = len(cleaned_prompt.split())
+        if stt_lang and stt_lang[:2].lower() in ("en", "fr", "ru", "ar") and word_count >= 3:
             detected_stt = normalize_language(stt_lang[:2].lower())
             prev_lang = session_state.get("language", "en")
             if detected_stt.key != prev_lang:
@@ -108,31 +110,30 @@ async def conversation_ws(ws: WebSocket) -> None:
                         "from": prev_lang,
                         "to": detected_stt.key,
                         "ttsLanguage": detected_stt.bcp47,
-                        "transcriptionLanguage": "multi" if detected_stt.key != "ar" else "ar-SA",
+                        "transcriptionLanguage": detected_stt.bcp47,
                         "voice": detected_stt.voice,
                         "source": "deepgram_multi",
                     },
                 )
         reply = await generate_voice_reply(
-            db, call_sid, caller_phone, history, voice_prompt, session_state=session_state
+            db, call_sid, caller_phone, history, cleaned_prompt, session_state=session_state
         )
+        target = normalize_language(session_state.get("language", "en"))
         if session_state.get("language_changed") or session_state.pop("stt_auto_switched", False):
-            target = normalize_language(session_state.get("language", "en"))
-            tx_lang = "ar-SA" if target.key == "ar" else "multi"
             await ws.send_json(
                 {
                     "type": "language",
                     "ttsLanguage": target.bcp47,
-                    "transcriptionLanguage": tx_lang,
+                    "transcriptionLanguage": target.bcp47,
                 }
             )
         db.log_event(
             call_sid,
             caller_phone,
             "agent_speech",
-            {"text": reply, "language": session_state.get("language", "en")},
+            {"text": reply, "language": target.key},
         )
-        await ws.send_json({"type": "text", "token": reply, "last": True})
+        await ws.send_json({"type": "text", "token": reply, "lang": target.bcp47, "last": True})
 
     try:
         while True:
@@ -493,6 +494,9 @@ DASHBOARD_HTML = """<!doctype html>
   <footer>Built by Nexora AI, Inc. (NVIDIA Inception &amp; ElevenLabs Grants Member) · Twilio ConversationRelay Voice AI Hackathon</footer>
 
   <script>
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
     let currentLang = 'en';
     let twilioDevice = null;
     let activeCall = null;
@@ -583,19 +587,19 @@ DASHBOARD_HTML = """<!doctype html>
 
       const appts = document.getElementById('appts');
       appts.innerHTML = d.appointments.length
-        ? d.appointments.map(a => `<tr><td>${a.patient_name}<br><small style="color:var(--muted)">${a.phone}</small></td><td>${a.service}</td><td>${a.appt_date}</td><td>${a.time_slot}</td><td><span class="pill ${a.status==='confirmed'?'pill-ok':'pill-warn'}">${a.status}</span></td></tr>`).join('')
+        ? d.appointments.map(a => `<tr><td>${esc(a.patient_name)}<br><small style="color:var(--muted)">${esc(a.phone)}</small></td><td>${esc(a.service)}</td><td>${esc(a.appt_date)}</td><td>${esc(a.time_slot)}</td><td><span class="pill ${a.status==='confirmed'?'pill-ok':'pill-warn'}">${esc(a.status)}</span></td></tr>`).join('')
         : '<tr><td colspan="5" style="color:var(--muted)">No appointments yet</td></tr>';
       document.getElementById('slots').innerText =
         `Today (${d.today_slots.date}) open: ${d.today_slots.available_slots.join(', ') || 'full'} | Tomorrow (${d.tomorrow_slots.date}) open: ${d.tomorrow_slots.available_slots.join(', ') || 'full'}`;
 
       const alerts = document.getElementById('alerts');
       alerts.innerHTML = d.urgent_alerts.length
-        ? d.urgent_alerts.map(u => `<div class="ev" style="border-left-color:var(--danger)"><small>${u.created_at} · ${u.phone} · <span class="pill pill-danger">${u.severity}</span> <span class="pill pill-lang">${(u.language||'en').toUpperCase()}</span> <span class="pill pill-warn">${u.dentist_notified||'logged'}</span></small><b>${u.patient_name}:</b> ${u.symptoms}</div>`).join('')
+        ? d.urgent_alerts.map(u => `<div class="ev" style="border-left-color:var(--danger)"><small>${esc(u.created_at)} · ${esc(u.phone)} · <span class="pill pill-danger">${esc(u.severity)}</span> <span class="pill pill-lang">${esc((u.language||'en').toUpperCase())}</span> <span class="pill pill-warn">${esc(u.dentist_notified||'logged')}</span></small><b>${esc(u.patient_name)}:</b> ${esc(u.symptoms)}</div>`).join('')
         : '<div style="color:var(--muted);font-size:13px;">No active emergencies</div>';
 
       const evs = document.getElementById('events');
       evs.innerHTML = d.call_events.length
-        ? d.call_events.map(e => `<div class="ev ${e.event_type}"><small>${e.created_at} · ${e.event_type} · ${e.caller_phone || e.call_sid}</small>${typeof e.payload === 'string' ? e.payload : JSON.stringify(e.payload)}</div>`).join('')
+        ? d.call_events.map(e => `<div class="ev ${esc(e.event_type)}"><small>${esc(e.created_at)} · ${esc(e.event_type)} · ${esc(e.caller_phone || e.call_sid)}</small>${esc(typeof e.payload === 'string' ? e.payload : JSON.stringify(e.payload))}</div>`).join('')
         : '<div style="color:var(--muted);font-size:13px;">Waiting for calls on /twiml ...</div>';
     }
     async function runPreset(text) {

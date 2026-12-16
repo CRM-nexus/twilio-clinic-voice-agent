@@ -65,7 +65,7 @@ def test_conversation_relay_websocket_multilingual_switching_barge_in_and_urgent
             {"type": "prompt", "voicePrompt": "Bonjour, pouvons-nous parler français et réserver demain à 14:00 ?"}
         )
         lang_fr = ws.receive_json()
-        assert lang_fr == {"type": "language", "ttsLanguage": "fr-FR", "transcriptionLanguage": "multi"}
+        assert lang_fr == {"type": "language", "ttsLanguage": "fr-FR", "transcriptionLanguage": "fr-FR"}
         msg_fr = ws.receive_json()
         assert msg_fr["type"] == "text"
         assert "14:00" in msg_fr["token"]
@@ -81,7 +81,7 @@ def test_conversation_relay_websocket_multilingual_switching_barge_in_and_urgent
         # 5. Mid-call switch to Russian + urgent dental emergency
         ws.send_json({"type": "prompt", "voicePrompt": "У меня сильная зубная боль и кровь!"})
         lang_ru = ws.receive_json()
-        assert lang_ru == {"type": "language", "ttsLanguage": "ru-RU", "transcriptionLanguage": "multi"}
+        assert lang_ru == {"type": "language", "ttsLanguage": "ru-RU", "transcriptionLanguage": "ru-RU"}
         msg_ru = ws.receive_json()
         assert msg_ru["type"] == "text"
         assert "стоматолог" in msg_ru["token"].lower()
@@ -109,6 +109,13 @@ def test_simulate_endpoint_reports_language_switch(monkeypatch, tmp_path):
     assert body["language"] == "ar"
     assert body["language_changed"] is True
     assert body["state"]["active_language"] == "ar"
+
+
+def test_time_slot_normalization_handles_french_and_12h(tmp_path):
+    db = ClinicDB(str(tmp_path / "slots.db"))
+    assert db.book_appointment("Sam", "+15550001111", "cleaning", "2027-01-16", "14h")["time_slot"] == "14:00"
+    assert db.book_appointment("Lea", "+15550002222", "checkup", "2027-01-16", "3:30 PM")["time_slot"] == "15:30"
+    assert db.book_appointment("Omar", "+15550003333", "filling", "2027-01-16", "9am")["time_slot"] == "09:00"
 
 
 def test_voice_token_generates_valid_twilio_jwt(monkeypatch, tmp_path):

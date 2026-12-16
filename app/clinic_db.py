@@ -4,10 +4,40 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
 DEFAULT_SLOTS = ["09:00", "10:30", "12:00", "14:00", "15:30", "17:00"]
+
+
+def normalize_time_slot(raw_slot: str | None) -> str:
+    """Normalize natural spoken/localized times ('2pm', '14h', '14h00', '9:00', '3:30 PM') into HH:MM."""
+    val = (raw_slot or "").strip().lower().replace(" ", "")
+    if val in DEFAULT_SLOTS:
+        return val
+    # Handle French '14h', '14h00', '10h30'
+    m_fr = re.match(r"^(\d{1,2})h(\d{2})?$", val)
+    if m_fr:
+        hh = int(m_fr.group(1))
+        mm = int(m_fr.group(2) or "0")
+        return f"{hh:02d}:{mm:02d}"
+    # Handle 12-hour '2pm', '2:00pm', '9am', '3:30pm'
+    m_ampm = re.match(r"^(\d{1,2})(?::(\d{2}))?(am|pm)$", val)
+    if m_ampm:
+        hh = int(m_ampm.group(1))
+        mm = int(m_ampm.group(2) or "0")
+        ampm = m_ampm.group(3)
+        if ampm == "pm" and hh < 12:
+            hh += 12
+        elif ampm == "am" and hh == 12:
+            hh = 0
+        return f"{hh:02d}:{mm:02d}"
+    # Handle '9:00', '14:00:00'
+    m_24 = re.match(r"^(\d{1,2}):(\d{2})(?::\d{2})?$", val)
+    if m_24:
+        return f"{int(m_24.group(1)):02d}:{int(m_24.group(2)):02d}"
+    return (raw_slot or "").strip()
 
 SERVICES = {
     "cleaning": {"label": "Dental Cleaning & Checkup", "price_usd": 65, "duration_min": 45},
@@ -132,7 +162,7 @@ class ClinicDB:
         notes: str = "",
     ) -> dict:
         target = resolve_date(raw_date)
-        slot = time_slot.strip()
+        slot = normalize_time_slot(time_slot)
         if slot not in DEFAULT_SLOTS:
             return {
                 "ok": False,
