@@ -62,7 +62,7 @@ LANGUAGES: dict[str, LanguageProfile] = {
         tts_provider="ElevenLabs",
         voice=ELEVENLABS_VOICE_SPEC,
         transcription_provider="Google",
-        speech_model="telephony",
+        speech_model="long",
     ),
 }
 
