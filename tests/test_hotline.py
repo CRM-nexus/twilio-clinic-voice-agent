@@ -47,6 +47,7 @@ def test_sqlite_booking_prevents_double_booking_and_handles_cancel(tmp_path):
 def test_conversation_relay_websocket_multilingual_switching_barge_in_and_urgent_triage(monkeypatch, tmp_path):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "ws.db"))
     monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("ON_CALL_DENTIST_PHONE", raising=False)
     client = TestClient(app)
 
@@ -104,6 +105,7 @@ def test_conversation_relay_websocket_multilingual_switching_barge_in_and_urgent
 def test_simulate_endpoint_reports_language_switch(monkeypatch, tmp_path):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "sim.db"))
     monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     client = TestClient(app)
 
     r = client.post("/api/simulate", json={"text": "Can we speak Arabic please?", "language": "en"})

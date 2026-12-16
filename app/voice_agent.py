@@ -267,7 +267,7 @@ async def _fallback_reply(
         }
         return replies.get(lang, replies["en"])
 
-    book_words = ("book", "réserver", "reserver", "rendez-vous", "запис", "احجز", "موعد")
+    book_words = ("book ", "réserver", "reserver", "записать", "запишите", "запиши", "احجز")
     if any(w in low for w in book_words):
         slot_match = re.search(r"\b(09:00|10:30|12:00|14:00|15:30|17:00)\b", low)
         slot = slot_match.group(1) if slot_match else "10:30"
@@ -322,6 +322,81 @@ async def _fallback_reply(
     return greetings.get(lang, greetings["en"])
 
 
+def _build_llm_candidates() -> list[tuple[str, str, str, dict]]:
+    """Return ordered list of (base_url, api_key, model, extra_params) with automatic failover."""
+    candidates: list[tuple[str, str, str, dict]] = []
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        gem_base = "https://generativelanguage.googleapis.com/v1beta/openai"
+        gem_model = os.getenv("GEMINI_VOICE_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
+        candidates.append((gem_base, gemini_key, gem_model, {"reasoning_effort": "none"}))
+
+    groq_key = os.getenv("LLM_API_KEY", "").strip()
+    if groq_key:
+        groq_base = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+        primary = os.getenv("LLM_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+        for m in (primary, "openai/gpt-oss-20b", "llama-3.1-8b-instant"):
+            if not any(c[2] == m and c[0] == groq_base for c in candidates):
+                extra = {"reasoning_effort": "low"} if "gpt-oss" in m else {}
+                candidates.append((groq_base, groq_key, m, extra))
+    return candidates
+
+
+async def _run_llm_turn(
+    client: httpx.AsyncClient,
+    base_url: str,
+    api_key: str,
+    model: str,
+    extra: dict,
+    messages: list[dict],
+    db: ClinicDB,
+    call_sid: str,
+    caller_phone: str,
+    state: dict,
+) -> str | None:
+    local_msgs = list(messages)
+    for _ in range(6):
+        payload: dict = {
+            "model": model,
+            "messages": local_msgs,
+            "tools": TOOLS_SCHEMA,
+            "tool_choice": "auto",
+            "temperature": 0.2,
+            "max_tokens": 1024,
+        }
+        payload.update(extra)
+        resp = await client.post(
+            f"{base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json=payload,
+        )
+        resp.raise_for_status()
+        msg = resp.json()["choices"][0]["message"]
+        tool_calls = msg.get("tool_calls") or []
+        if not tool_calls:
+            content = (msg.get("content") or "").strip()
+            return content or None
+
+        local_msgs.append(msg)
+        for tc in tool_calls:
+            fn_name = tc["function"]["name"]
+            try:
+                fn_args = json.loads(tc["function"].get("arguments") or "{}")
+            except json.JSONDecodeError:
+                fn_args = {}
+            result = await execute_tool(
+                db, call_sid, caller_phone, fn_name, fn_args, session_state=state
+            )
+            local_msgs.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc["id"],
+                    "content": json.dumps(result),
+                }
+            )
+    return None
+
+
 async def generate_voice_reply(
     db: ClinicDB,
     call_sid: str,
@@ -330,7 +405,7 @@ async def generate_voice_reply(
     user_text: str,
     session_state: dict | None = None,
 ) -> str:
-    """Run up to 3 tool-calling rounds, detect mid-call language switches, and return a short spoken reply."""
+    """Run tool-calling voice turn with automatic multi-provider LLM failover (Gemini -> Groq)."""
     state = session_state if session_state is not None else {"language": "en"}
     state["language_changed"] = False
 
@@ -358,76 +433,31 @@ async def generate_voice_reply(
         history[-1]["content"] = f"{history[-1]['content']} {user_text}".strip()
     else:
         history.append({"role": "user", "content": user_text})
-    api_key = os.getenv("LLM_API_KEY", "").strip()
-    if not api_key:
+
+    candidates = _build_llm_candidates()
+    if not candidates:
         reply = await _fallback_reply(db, call_sid, caller_phone, user_text, session_state=state)
         history.append({"role": "assistant", "content": reply})
         return reply
 
-    base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
-    model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
-    messages = [{"role": "system", "content": build_system_prompt(caller_phone, state.get("language", "en"))}] + history[-16:]
+    messages = [{"role": "system", "content": build_system_prompt(caller_phone, state.get("language", "en"))}] + history[-10:]
+    last_error = ""
 
-    try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            for _ in range(6):
-                payload = {
-                    "model": model,
-                    "messages": messages,
-                    "tools": TOOLS_SCHEMA,
-                    "tool_choice": "auto",
-                    "temperature": 0.2,
-                    "max_tokens": 1024,
-                }
-                if "gpt-oss" in model:
-                    payload["reasoning_effort"] = "low"
-                resp = await client.post(
-                    f"{base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                    json=payload,
+    async with httpx.AsyncClient(timeout=18.0) as client:
+        for base_url, api_key, model, extra in candidates:
+            try:
+                content = await _run_llm_turn(
+                    client, base_url, api_key, model, extra, messages, db, call_sid, caller_phone, state
                 )
-                resp.raise_for_status()
-                msg = resp.json()["choices"][0]["message"]
-                tool_calls = msg.get("tool_calls") or []
-                if not tool_calls:
-                    content = (msg.get("content") or "").strip()
-                    if content:
-                        history.append({"role": "assistant", "content": content})
-                        return content
-                    # If model returned empty content, fall back to deterministic multilingual handler
-                    reply = await _fallback_reply(db, call_sid, caller_phone, user_text, session_state=state)
-                    history.append({"role": "assistant", "content": reply})
-                    return reply
+                if content:
+                    history.append({"role": "assistant", "content": content})
+                    return content
+            except Exception as exc:
+                last_error = f"{model}: {type(exc).__name__}: {exc}"
+                db.log_event(call_sid, caller_phone, "llm_failover", {"model": model, "error": last_error[:240]})
+                continue
 
-                messages.append(msg)
-                for tc in tool_calls:
-                    fn_name = tc["function"]["name"]
-                    try:
-                        fn_args = json.loads(tc["function"].get("arguments") or "{}")
-                    except json.JSONDecodeError:
-                        fn_args = {}
-                    result = await execute_tool(
-                        db, call_sid, caller_phone, fn_name, fn_args, session_state=state
-                    )
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc["id"],
-                            "content": json.dumps(result),
-                        }
-                    )
-    except Exception as exc:
-        db.log_event(call_sid, caller_phone, "llm_fallback", {"error": f"{type(exc).__name__}: {exc}"})
-        reply = await _fallback_reply(db, call_sid, caller_phone, user_text, session_state=state)
-        history.append({"role": "assistant", "content": reply})
-        return reply
-
-    done_msgs = {
-        "fr": "C'est fait ! Puis-je vous aider avec autre chose aujourd'hui ?",
-        "ru": "Готово! Чем ещё я могу вам помочь сегодня?",
-        "ar": "تم ذلك! هل هناك أي شيء آخر يمكنني مساعدتك به اليوم؟",
-        "en": "Done — is there anything else I can help you with today?",
-    }
-    fallback = done_msgs.get(state.get("language", "en"), done_msgs["en"])
-    history.append({"role": "assistant", "content": fallback})
-    return fallback
+    db.log_event(call_sid, caller_phone, "llm_fallback", {"error": last_error[:240] or "empty_response"})
+    reply = await _fallback_reply(db, call_sid, caller_phone, user_text, session_state=state)
+    history.append({"role": "assistant", "content": reply})
+    return reply

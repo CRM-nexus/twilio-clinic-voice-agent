@@ -23,6 +23,7 @@ vol = modal.Volume.from_name("twilio-clinic-hotline-data", create_if_missing=Tru
         modal.Secret.from_name("twilio-hotline-secrets"),
         modal.Secret.from_name("twilio-creds"),
         modal.Secret.from_name("elevenlabs-creds"),
+        modal.Secret.from_name("gemini-creds"),
     ],
     min_containers=0,
     max_containers=1,
