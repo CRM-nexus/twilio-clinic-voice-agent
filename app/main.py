@@ -66,13 +66,14 @@ async def twiml_webhook(request: Request) -> Response:
     <ConversationRelay
       url="{ws_url}"
       welcomeGreeting="{greeting}"
-      interruptible="true"
-      ttsLanguage="en-US"
+      welcomeGreetingInterruptible="any"
+      interruptible="any"
+      language="en-US"
       ttsProvider="ElevenLabs"
       voice="{ELEVENLABS_VOICE_SPEC}"
-      transcriptionProvider="Deepgram"
-      speechModel="nova-3-general"
-      transcriptionLanguage="multi"
+      transcriptionProvider="Google"
+      speechModel="long"
+      hints="Smile Dental Clinic, French, français, Arabic, arabe, Russian, русский, English, cleaning, whitening, emergency, bleeding"
     >
 {lang_tags}{caller_param}
     </ConversationRelay>
@@ -89,37 +90,18 @@ async def conversation_ws(ws: WebSocket) -> None:
     call_sid = "unknown"
     caller_phone = ""
     history: list[dict] = []
-    session_state: dict = {"language": "en"}
+    session_state: dict = {"language": "en", "sent_bcp47": "en-US"}
     inflight_task: asyncio.Task | None = None
 
     async def _handle_prompt(voice_prompt: str, stt_lang: str = "") -> None:
         cleaned_prompt = voice_prompt.lstrip("\u200e\u200f").strip()
         db.log_event(call_sid, caller_phone, "caller_speech", {"text": cleaned_prompt, "stt_lang": stt_lang})
-        word_count = len(cleaned_prompt.split())
-        if stt_lang and stt_lang[:2].lower() in ("en", "fr", "ru", "ar") and word_count >= 3:
-            detected_stt = normalize_language(stt_lang[:2].lower())
-            prev_lang = session_state.get("language", "en")
-            if detected_stt.key != prev_lang:
-                session_state["language"] = detected_stt.key
-                session_state["stt_auto_switched"] = True
-                db.log_event(
-                    call_sid,
-                    caller_phone,
-                    "language_switched",
-                    {
-                        "from": prev_lang,
-                        "to": detected_stt.key,
-                        "ttsLanguage": detected_stt.bcp47,
-                        "transcriptionLanguage": detected_stt.bcp47,
-                        "voice": detected_stt.voice,
-                        "source": "deepgram_multi",
-                    },
-                )
         reply = await generate_voice_reply(
             db, call_sid, caller_phone, history, cleaned_prompt, session_state=session_state
         )
         target = normalize_language(session_state.get("language", "en"))
-        if session_state.get("language_changed") or session_state.pop("stt_auto_switched", False):
+        if target.bcp47 != session_state.get("sent_bcp47"):
+            session_state["sent_bcp47"] = target.bcp47
             await ws.send_json(
                 {
                     "type": "language",

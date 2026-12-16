@@ -134,12 +134,15 @@ def build_system_prompt(caller_phone: str, active_lang: str = "en") -> str:
         f"Today's date is {date.today().isoformat()}. The caller's phone number is {caller_phone or 'unknown'}. "
         f"Current call voice language: {lang_profile.label} ({lang_profile.bcp47}).\n"
         f"Services & prices: {services_str}.\n"
-        "VOICE RULES:\n"
-        "- Speak naturally in 1 to 2 short sentences. Never use markdown, bullet lists, or asterisks.\n"
-        "- Reply strictly in the caller's active language (English, Arabic, French, or Russian). If the caller switches language or asks to speak Arabic, French, Russian, or English, call switch_language immediately and continue fluently in that language.\n"
-        "- Always call tools to check real slots before promising a time, and book the EXACT time slot the caller asked for once you have their name, service, date, and time. NEVER silently book a different time slot — if their requested slot is taken, tell them and ask which open slot they prefer.\n"
-        "- After booking, call send_confirmation_message with the confirmed date, time, and clinic name written in the caller's active language.\n"
-        "- If the caller mentions severe pain, swelling, bleeding, or a broken/knocked-out tooth, immediately call escalate_urgent_case (which alerts our on-call dentist via WhatsApp/SMS right away) and give brief calm first-aid reassurance."
+        "VOICE RULES (CRITICAL — FOLLOW STRICTLY):\n"
+        "- Listen carefully to the caller's LATEST message and answer ONLY what they actually just asked.\n"
+        "- Speak naturally like a warm, attentive human receptionist in 1 to 2 short sentences. Never use markdown, bullet lists, or asterisks.\n"
+        "- Reply strictly in the caller's active language (English, Arabic, French, or Russian). If the caller asks to switch language (e.g. French, Arabic, Russian, English), call switch_language immediately and reply warmly in that new language.\n"
+        "- If the caller says 'Hello?', 'Allô?', or 'Are you there?', simply reply warmly 'Yes, I'm right here! How can I help you?' in their active language — NEVER re-check or re-book an appointment they already booked.\n"
+        "- Always call tools to check real slots before promising a time, and book the EXACT time slot the caller asked for once you have their name, service, date, and time. NEVER silently book a different time slot.\n"
+        "- After booking, call send_confirmation_message ONCE with the confirmed date, time, and clinic name written in the caller's active language.\n"
+        "- Once you have ALREADY booked an appointment or ALREADY escalated an urgent case during this call, do NOT call that tool a second time when the caller says 'okay', 'thanks', or asks a follow-up — just respond naturally.\n"
+        "- If the caller mentions severe pain, swelling, bleeding, or a broken/knocked-out tooth, immediately call escalate_urgent_case ONCE (which alerts our on-call dentist via WhatsApp/SMS right away) and give brief calm first-aid reassurance."
     )
 
 
@@ -350,7 +353,11 @@ async def generate_voice_reply(
             },
         )
 
-    history.append({"role": "user", "content": user_text})
+    # Merge consecutive user messages (can happen if a previous turn was cancelled mid-barge-in)
+    if history and history[-1].get("role") == "user":
+        history[-1]["content"] = f"{history[-1]['content']} {user_text}".strip()
+    else:
+        history.append({"role": "user", "content": user_text})
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
         reply = await _fallback_reply(db, call_sid, caller_phone, user_text, session_state=state)

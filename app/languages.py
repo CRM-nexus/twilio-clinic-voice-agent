@@ -31,8 +31,8 @@ LANGUAGES: dict[str, LanguageProfile] = {
         native_name="English",
         tts_provider="ElevenLabs",
         voice=ELEVENLABS_VOICE_SPEC,
-        transcription_provider="Deepgram",
-        speech_model="nova-3-general",
+        transcription_provider="Google",
+        speech_model="long",
     ),
     "fr": LanguageProfile(
         key="fr",
@@ -41,8 +41,8 @@ LANGUAGES: dict[str, LanguageProfile] = {
         native_name="Français",
         tts_provider="ElevenLabs",
         voice=ELEVENLABS_VOICE_SPEC,
-        transcription_provider="Deepgram",
-        speech_model="nova-3-general",
+        transcription_provider="Google",
+        speech_model="long",
     ),
     "ru": LanguageProfile(
         key="ru",
@@ -51,8 +51,8 @@ LANGUAGES: dict[str, LanguageProfile] = {
         native_name="Русский",
         tts_provider="ElevenLabs",
         voice=ELEVENLABS_VOICE_SPEC,
-        transcription_provider="Deepgram",
-        speech_model="nova-3-general",
+        transcription_provider="Google",
+        speech_model="long",
     ),
     "ar": LanguageProfile(
         key="ar",
