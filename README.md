@@ -1,6 +1,6 @@
 # Twilio Voice AI Clinic Hotline — Live 4-Language ConversationRelay Agent
 
-A real-time, voice-first **zero-prompt auto-multilingual** AI dental clinic receptionist built with **Twilio Media Streams (`<Connect><Stream>`)**, **Twilio Programmable Voice WebRTC SDK**, **Groq `whisper-large-v3-turbo` (99-language automatic STT)**, **ElevenLabs `flash_v2_5` native `ulaw_8000` streaming TTS**, **FastAPI**, **SQLite**, and **Modal** — built by **Nexora AI, Inc.** (*NVIDIA Inception & ElevenLabs Grants Member*) for **Track 1 (The Voice AI Agent)** of the Twilio Voice AI Hackathon.
+A real-time, voice-first **zero-prompt auto-multilingual** AI dental clinic receptionist built with **Twilio Media Streams (`<Connect><Stream>`)**, **Twilio Programmable Voice WebRTC SDK**, **Groq `whisper-large-v3-turbo` (99-language automatic STT)**, **Gemini 3.1 Flash Lite** *(with automatic Groq multi-model failover)*, **ElevenLabs `eleven_v4_turbo` native `ulaw_8000` streaming TTS**, **FastAPI**, **SQLite**, and **Modal** — built by **Nexora AI, Inc.** (*NVIDIA Inception & ElevenLabs Grants Member*) for **Track 1 (The Voice AI Agent)** of the Twilio Voice AI Hackathon.
 
 - **Live Judge Dashboard (1-Click WebRTC Call + Simulator):** https://creatsong2024ai--twilio-clinic-voice-agent-web.us-east.modal.run
 - **Live Twilio Hotline Number:** `+1 (850) 813-5520`
@@ -25,7 +25,7 @@ Patient Phone (+1 850-813-5520) OR Browser WebRTC (@twilio/voice-sdk)
 [ Twilio Media Streams (<Connect><Stream>) ]
    ├─ Inbound 8kHz μ-law ──► Pure-Python G.711 VAD + Instant Barge-In (`clear`)
    ├─ Auto-STT (99 langs) ──► Groq whisper-large-v3-turbo (~180ms, EN/FR/AR/RU)
-   └─ Streaming TTS       ──► ElevenLabs flash_v2_5 (`ulaw_8000` native streaming)
+   └─ Streaming TTS       ──► ElevenLabs eleven_v4_turbo (`ulaw_8000` native streaming, single unified multilingual voice)
    │
    ▼  Full-Duplex WebSocket (WSS /ws/conversation)
 [ FastAPI Voice Agent (app/main.py + app/voice_agent.py + app/languages.py) ]
