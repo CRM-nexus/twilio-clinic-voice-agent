@@ -136,8 +136,8 @@ def build_system_prompt(caller_phone: str, active_lang: str = "en") -> str:
         f"Services & prices: {services_str}.\n"
         "VOICE RULES:\n"
         "- Speak naturally in 1 to 2 short sentences. Never use markdown, bullet lists, or asterisks.\n"
-        "- Reply in the caller's active language (English, Arabic, French, or Russian). If the caller switches language or asks to speak Arabic, French, Russian, or English, call switch_language immediately and continue fluently in that language.\n"
-        "- Always call tools to check real slots before promising a time, and book the slot immediately once you have the caller's name, service, date, and time.\n"
+        "- Reply strictly in the caller's active language (English, Arabic, French, or Russian). If the caller switches language or asks to speak Arabic, French, Russian, or English, call switch_language immediately and continue fluently in that language.\n"
+        "- Always call tools to check real slots before promising a time, and book the EXACT time slot the caller asked for once you have their name, service, date, and time. NEVER silently book a different time slot — if their requested slot is taken, tell them and ask which open slot they prefer.\n"
         "- After booking, call send_confirmation_message with the confirmed date, time, and clinic name written in the caller's active language.\n"
         "- If the caller mentions severe pain, swelling, bleeding, or a broken/knocked-out tooth, immediately call escalate_urgent_case (which alerts our on-call dentist via WhatsApp/SMS right away) and give brief calm first-aid reassurance."
     )
@@ -363,24 +363,32 @@ async def generate_voice_reply(
 
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
-            for _ in range(3):
+            for _ in range(6):
+                payload = {
+                    "model": model,
+                    "messages": messages,
+                    "tools": TOOLS_SCHEMA,
+                    "tool_choice": "auto",
+                    "temperature": 0.2,
+                    "max_tokens": 1024,
+                }
+                if "gpt-oss" in model:
+                    payload["reasoning_effort"] = "low"
                 resp = await client.post(
                     f"{base_url}/chat/completions",
                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                    json={
-                        "model": model,
-                        "messages": messages,
-                        "tools": TOOLS_SCHEMA,
-                        "tool_choice": "auto",
-                        "temperature": 0.3,
-                        "max_tokens": 220,
-                    },
+                    json=payload,
                 )
                 resp.raise_for_status()
                 msg = resp.json()["choices"][0]["message"]
                 tool_calls = msg.get("tool_calls") or []
                 if not tool_calls:
-                    reply = (msg.get("content") or "Could you repeat that please?").strip()
+                    content = (msg.get("content") or "").strip()
+                    if content:
+                        history.append({"role": "assistant", "content": content})
+                        return content
+                    # If model returned empty content, fall back to deterministic multilingual handler
+                    reply = await _fallback_reply(db, call_sid, caller_phone, user_text, session_state=state)
                     history.append({"role": "assistant", "content": reply})
                     return reply
 
@@ -407,6 +415,12 @@ async def generate_voice_reply(
         history.append({"role": "assistant", "content": reply})
         return reply
 
-    fallback = "Done — is there anything else I can help you with today?"
+    done_msgs = {
+        "fr": "C'est fait ! Puis-je vous aider avec autre chose aujourd'hui ?",
+        "ru": "Готово! Чем ещё я могу вам помочь сегодня?",
+        "ar": "تم ذلك! هل هناك أي شيء آخر يمكنني مساعدتك به اليوم؟",
+        "en": "Done — is there anything else I can help you with today?",
+    }
+    fallback = done_msgs.get(state.get("language", "en"), done_msgs["en"])
     history.append({"role": "assistant", "content": fallback})
     return fallback

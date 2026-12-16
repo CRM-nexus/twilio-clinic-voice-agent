@@ -225,6 +225,12 @@ class ClinicDB:
                 (dentist_notified, alert_id),
             )
 
+    def reset_demo_data(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                "DELETE FROM appointments; DELETE FROM urgent_alerts; DELETE FROM call_events;"
+            )
+
     def dashboard_snapshot(self) -> dict:
         with self._connect() as conn:
             appts = [

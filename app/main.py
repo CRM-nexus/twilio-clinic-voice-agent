@@ -269,6 +269,14 @@ async def api_state() -> JSONResponse:
     return JSONResponse(db.dashboard_snapshot())
 
 
+@app.post("/api/reset")
+async def api_reset() -> JSONResponse:
+    """Clear test appointments, alerts, and events before recording a clean demo."""
+    db = get_db()
+    db.reset_demo_data()
+    return JSONResponse({"ok": True, "state": db.dashboard_snapshot()})
+
+
 class SimTurn(BaseModel):
     phone: str = "+15550109999"
     text: str
@@ -438,6 +446,7 @@ DASHBOARD_HTML = """<!doctype html>
       <input id="rtcPhone" value="+77085195860" placeholder="WhatsApp/SMS phone (optional)" style="width:170px;" />
       <button id="btnStartCall" class="btn-call" onclick="startWebRTCCall()">Start Live Call (Mic)</button>
       <button id="btnHangup" class="btn-hangup" onclick="hangupWebRTCCall()">Hang Up</button>
+      <button class="preset-btn" onclick="resetDemo()">Reset Demo</button>
     </div>
   </div>
 
@@ -542,6 +551,12 @@ DASHBOARD_HTML = """<!doctype html>
     function hangupWebRTCCall() {
       if (activeCall) activeCall.disconnect();
       if (twilioDevice) twilioDevice.disconnectAll();
+    }
+
+    async function resetDemo() {
+      await fetch('/api/reset', { method: 'POST' });
+      document.getElementById('simReply').innerText = '';
+      refresh();
     }
     function updateLangBar(lang) {
       currentLang = lang || 'en';
