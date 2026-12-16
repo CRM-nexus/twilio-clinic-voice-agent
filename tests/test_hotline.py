@@ -109,3 +109,19 @@ def test_simulate_endpoint_reports_language_switch(monkeypatch, tmp_path):
     assert body["language"] == "ar"
     assert body["language_changed"] is True
     assert body["state"]["active_language"] == "ar"
+
+
+def test_voice_token_generates_valid_twilio_jwt(monkeypatch, tmp_path):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "tok.db"))
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
+    monkeypatch.setenv("TWILIO_API_KEY_SID", "SK123")
+    monkeypatch.setenv("TWILIO_API_KEY_SECRET", "supersecretkey12345678901234567890")
+    monkeypatch.setenv("TWILIO_TWIML_APP_SID", "AP123")
+    client = TestClient(app)
+
+    r = client.get("/api/voice-token")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert len(body["token"].split(".")) == 3
+    assert body["identity"].startswith("judge_")

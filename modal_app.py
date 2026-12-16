@@ -9,7 +9,7 @@ app = modal.App("twilio-clinic-voice-agent")
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .pip_install("fastapi>=0.115.0", "uvicorn[standard]>=0.32.0", "httpx>=0.27.0", "python-dotenv>=1.0.0")
+    .pip_install("fastapi>=0.115.0", "uvicorn[standard]>=0.32.0", "httpx>=0.27.0", "python-dotenv>=1.0.0", "PyJWT>=2.9.0", "python-multipart>=0.0.9")
     .add_local_dir("app", remote_path="/root/app")
 )
 

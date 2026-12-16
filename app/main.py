@@ -6,9 +6,11 @@ import asyncio
 import html
 import os
 import time
+import uuid
 from contextlib import suppress
 
 import httpx
+import jwt
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -51,6 +53,12 @@ async def twiml_webhook(request: Request) -> Response:
         "and you can speak English, Arabic, French, or Russian at any time. "
         "How can I help you today?"
     )
+    caller_param = ""
+    with suppress(Exception):
+        form = await request.form()
+        raw_phone = str(form.get("CallerPhone") or form.get("From") or "").strip()
+        if raw_phone and not raw_phone.startswith("client:"):
+            caller_param = f'\n      <Parameter name="callerPhone" value="{html.escape(raw_phone)}" />'
     lang_tags = render_twiml_language_tags()
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
@@ -65,7 +73,7 @@ async def twiml_webhook(request: Request) -> Response:
       transcriptionProvider="Deepgram"
       speechModel="nova-2-general"
     >
-{lang_tags}
+{lang_tags}{caller_param}
     </ConversationRelay>
   </Connect>
 </Response>"""
@@ -112,7 +120,10 @@ async def conversation_ws(ws: WebSocket) -> None:
 
             if msg_type == "setup":
                 call_sid = data.get("callSid") or data.get("sessionId") or "call_local"
-                caller_phone = data.get("from") or ""
+                custom_params = data.get("customParameters") or {}
+                caller_phone = custom_params.get("callerPhone") or data.get("from") or ""
+                if caller_phone.startswith("client:"):
+                    caller_phone = ""
                 db.log_event(
                     call_sid,
                     caller_phone,
@@ -193,6 +204,41 @@ async def conversation_ws(ws: WebSocket) -> None:
             "call_ended",
             {"turns": len(history), "final_language": session_state.get("language", "en")},
         )
+
+
+@app.get("/api/voice-token")
+async def voice_token() -> JSONResponse:
+    """Issue a short-lived Twilio Programmable Voice WebRTC Access Token JWT."""
+    account_sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    api_key_sid = os.getenv("TWILIO_API_KEY_SID", "").strip()
+    api_key_secret = os.getenv("TWILIO_API_KEY_SECRET", "").strip()
+    twiml_app_sid = os.getenv("TWILIO_TWIML_APP_SID", "").strip()
+    if not (account_sid and api_key_sid and api_key_secret and twiml_app_sid):
+        return JSONResponse({"ok": False, "error": "Twilio Voice WebRTC credentials not configured."}, status_code=503)
+
+    now = int(time.time())
+    identity = f"judge_{uuid.uuid4().hex[:8]}"
+    payload = {
+        "jti": f"{api_key_sid}-{now}-{uuid.uuid4().hex[:6]}",
+        "iss": api_key_sid,
+        "sub": account_sid,
+        "nbf": now,
+        "exp": now + 3600,
+        "grants": {
+            "identity": identity,
+            "voice": {
+                "incoming": {"allow": False},
+                "outgoing": {"application_sid": twiml_app_sid},
+            },
+        },
+    }
+    token = jwt.encode(
+        payload,
+        api_key_secret,
+        algorithm="HS256",
+        headers={"cty": "twilio-fpa;v=1", "typ": "JWT"},
+    )
+    return JSONResponse({"ok": True, "token": token, "identity": identity})
 
 
 @app.get("/api/state")
@@ -287,6 +333,7 @@ DASHBOARD_HTML = """<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Twilio Voice AI Clinic Hotline — Live Multilingual Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.12.3/dist/twilio.min.js"></script>
   <style>
     :root {
       --bg:#0b1020; --card:#131b31; --border:#243054; --text:#f1f5f9;
@@ -328,6 +375,10 @@ DASHBOARD_HTML = """<!doctype html>
     .preset-btn { background:#1e293b; color:var(--text); border:1px solid var(--border); padding:6px 10px; border-radius:8px; font-size:12px; font-weight:600; cursor:pointer; }
     .preset-btn:hover { border-color:var(--accent); }
     .preset-btn.danger { background:#3b0d14; border-color:var(--danger); color:#fecaca; }
+    .rtc-card { margin-bottom:16px; background:#0f1d2e; border:1px solid #1d4ed8; border-radius:12px; padding:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+    .rtc-controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .btn-call { background:#22c55e; color:#052e16; border:none; padding:10px 16px; border-radius:8px; font-weight:800; cursor:pointer; }
+    .btn-hangup { background:#ef4444; color:#ffffff; border:none; padding:10px 16px; border-radius:8px; font-weight:800; cursor:pointer; display:none; }
     footer { margin-top:20px; text-align:center; font-size:12px; color:var(--muted); }
   </style>
 </head>
@@ -354,6 +405,18 @@ DASHBOARD_HTML = """<!doctype html>
       <div id="emergencyDetail" style="margin-top:4px;font-size:13px;"></div>
     </div>
     <span id="emergencyDispatch" class="pill pill-danger">ON-CALL DENTIST ALERTED</span>
+  </div>
+
+  <div class="rtc-card">
+    <div>
+      <strong style="font-size:15px;color:var(--text);">Talk Live Now — Real Twilio Voice WebRTC (ElevenLabs v4)</strong>
+      <div id="rtcStatus" style="margin-top:4px;font-size:13px;color:var(--muted);">Click Start Live Call to speak in English, French, Arabic, or Russian straight from your mic (or dial +1 850-813-5520).</div>
+    </div>
+    <div class="rtc-controls">
+      <input id="rtcPhone" value="+77085195860" placeholder="WhatsApp/SMS phone (optional)" style="width:170px;" />
+      <button id="btnStartCall" class="btn-call" onclick="startWebRTCCall()">Start Live Call (Mic)</button>
+      <button id="btnHangup" class="btn-hangup" onclick="hangupWebRTCCall()">Hang Up</button>
+    </div>
   </div>
 
   <div class="grid">
@@ -400,6 +463,64 @@ DASHBOARD_HTML = """<!doctype html>
 
   <script>
     let currentLang = 'en';
+    let twilioDevice = null;
+    let activeCall = null;
+
+    async function startWebRTCCall() {
+      const st = document.getElementById('rtcStatus');
+      const btnStart = document.getElementById('btnStartCall');
+      const btnHang = document.getElementById('btnHangup');
+      if (typeof Twilio === 'undefined' || !Twilio.Device) {
+        st.style.color = 'var(--danger)';
+        st.innerText = 'Twilio Voice SDK failed to load. Please refresh the page.';
+        return;
+      }
+      try {
+        btnStart.disabled = true;
+        st.style.color = 'var(--accent)';
+        st.innerText = 'Requesting Twilio Voice token & microphone...';
+        const r = await fetch('/api/voice-token');
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || 'Token error');
+        if (twilioDevice) { twilioDevice.destroy(); }
+        twilioDevice = new Twilio.Device(d.token, { codecPreferences: ['opus', 'pcmu'], logLevel: 1 });
+        const callerPhone = (document.getElementById('rtcPhone').value || '').trim();
+        st.innerText = 'Connecting live Twilio ConversationRelay call...';
+        activeCall = await twilioDevice.connect({ params: { To: '+18508135520', CallerPhone: callerPhone } });
+        activeCall.on('accept', () => {
+          st.style.color = 'var(--ok)';
+          st.innerText = 'LIVE CALL CONNECTED — Speak in English, French, Arabic, or Russian (interrupt anytime!)';
+          btnStart.style.display = 'none';
+          btnHang.style.display = 'inline-block';
+          refresh();
+        });
+        activeCall.on('disconnect', () => {
+          st.style.color = 'var(--muted)';
+          st.innerText = 'Call ended. Click Start Live Call anytime to test again.';
+          btnStart.disabled = false;
+          btnStart.style.display = 'inline-block';
+          btnHang.style.display = 'none';
+          activeCall = null;
+          refresh();
+        });
+        activeCall.on('error', (err) => {
+          st.style.color = 'var(--danger)';
+          st.innerText = 'Call error: ' + (err.message || err);
+          btnStart.disabled = false;
+          btnStart.style.display = 'inline-block';
+          btnHang.style.display = 'none';
+        });
+      } catch (err) {
+        st.style.color = 'var(--danger)';
+        st.innerText = 'Could not start call: ' + (err.message || err);
+        btnStart.disabled = false;
+      }
+    }
+
+    function hangupWebRTCCall() {
+      if (activeCall) activeCall.disconnect();
+      if (twilioDevice) twilioDevice.disconnectAll();
+    }
     function updateLangBar(lang) {
       currentLang = lang || 'en';
       document.querySelectorAll('.lang-chip').forEach(el => {
